@@ -1,4 +1,5 @@
 import importlib.util
+import tempfile
 import types
 import unittest
 from contextlib import nullcontext
@@ -167,6 +168,43 @@ class TestNativeAbi(unittest.TestCase):
         ):
             with self.assertRaisesRegex(self.native.NativeCudaError, "ABI mismatch"):
                 self.native.NativeCudaLibrary("potatoforge_cuda.dll")
+
+    def test_optional_loader_reports_missing_dll(self):
+        with patch.object(
+            self.native,
+            "_candidate_paths",
+            return_value=[Path("missing-potatoforge-cuda.dll")],
+        ):
+            self.assertIsNone(self.native.load_native_cuda_library())
+        self.assertIn("DLL not found", self.native.native_cuda_load_error() or "")
+
+    def test_optional_loader_converts_native_load_failures_to_fallback(self):
+        failures = (
+            "symbol/version mismatch: missing potatoforge_cuda_abi_version",
+            "native initialization failure: driver unavailable",
+        )
+        for message in failures:
+            with self.subTest(message=message):
+                with tempfile.TemporaryDirectory() as directory:
+                    candidate = Path(directory) / "potatoforge_cuda.dll"
+                    candidate.touch()
+                    self.native._LOAD_ATTEMPTED = False
+                    self.native._NATIVE_LIBRARY = None
+                    self.native._NATIVE_LOAD_ERROR = None
+                    with (
+                        patch.object(
+                            self.native,
+                            "_candidate_paths",
+                            return_value=[candidate],
+                        ),
+                        patch.object(
+                            self.native,
+                            "NativeCudaLibrary",
+                            side_effect=self.native.NativeCudaError(message),
+                        ),
+                    ):
+                        self.assertIsNone(self.native.load_native_cuda_library())
+                    self.assertIn(message, self.native.native_cuda_load_error() or "")
 
 
 if __name__ == "__main__":
