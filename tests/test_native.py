@@ -1,6 +1,7 @@
 import importlib.util
 import types
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -96,6 +97,11 @@ class TestNativeWrapper(unittest.TestCase):
                     cuda_stream=666,
                 ),
             ),
+            patch.object(
+                self.native.torch.cuda,
+                "device",
+                return_value=nullcontext(),
+            ),
         ):
             self.assertIs(self.native.unpack_int6(packed, library), output)
         self.assertEqual(library.calls, [(111, 222, 4, 777)])
@@ -110,6 +116,11 @@ class TestNativeWrapper(unittest.TestCase):
                 self.native.torch.cuda,
                 "current_stream",
                 return_value=types.SimpleNamespace(cuda_stream=778),
+            ),
+            patch.object(
+                self.native.torch.cuda,
+                "device",
+                return_value=nullcontext(),
             ),
             patch.object(output, "record_stream", create=True) as record_stream,
             patch.object(self.native.torch.cuda, "synchronize") as synchronize,

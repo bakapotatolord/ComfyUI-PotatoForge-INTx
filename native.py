@@ -284,11 +284,12 @@ def unpack_int6(
         dtype=torch.int8,
         device=packed.device,
     )
-    stream_ptr = _stream_pointer(torch.cuda.current_stream(packed.device))
-    library.unpack_int6(
-        packed.data_ptr(),
-        output.data_ptr(),
-        total_groups,
-        stream_ptr,
-    )
+    with torch.cuda.device(packed.device):
+        stream_ptr = _stream_pointer(torch.cuda.current_stream(packed.device))
+        library.unpack_int6(
+            packed.data_ptr(),
+            output.data_ptr(),
+            total_groups,
+            stream_ptr,
+        )
     return output
