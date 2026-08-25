@@ -214,6 +214,33 @@ class TestInt6CustomNode(unittest.TestCase):
         load_prebuilt.assert_not_called()
         unpack.assert_called_once_with(qdata, native_library)
 
+    def test_native_load_failure_uses_existing_fallback(self):
+        _, layout_globals, *_ = self._load_node()
+        fallback = object()
+        load_native = Mock(return_value=None)
+        load_prebuilt = Mock(return_value=fallback)
+        device = torch.device("cuda:0")
+        with (
+            patch.dict(
+                layout_globals,
+                {
+                    "_NATIVE_CUDA_UNPACK_OP": None,
+                    "_NATIVE_CUDA_UNPACK_LIBRARY": None,
+                    "_NATIVE_CUDA_UNPACK_UNAVAILABLE": False,
+                    "_W6A8_CUDA_UNPACK_OP": None,
+                    "load_native_cuda_library": load_native,
+                    "load_prebuilt_w6_unpack_op": load_prebuilt,
+                },
+            ),
+            patch.dict(os.environ, {"POTATOFORGE_NATIVE_CUDA": "1"}),
+        ):
+            self.assertIs(
+                layout_globals["_load_w6a8_cuda_unpack_op"](device),
+                fallback,
+            )
+        load_native.assert_called_once_with()
+        load_prebuilt.assert_called_once_with(device)
+
     def test_registers_loader_and_linear_fallback(self):
         node, _, ops, quant_ops, layouts, handlers, original_calls = self._load_node()
 
