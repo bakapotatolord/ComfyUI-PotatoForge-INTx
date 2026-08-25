@@ -132,13 +132,14 @@ class NativeCudaLibrary:
         self._check_status(int(status))
 
     def noop_tensors(self, input_tensor: torch.Tensor, output_tensor: torch.Tensor) -> None:
-        stream = torch.cuda.current_stream(input_tensor.device)
-        self.noop(
-            input_tensor.data_ptr(),
-            output_tensor.data_ptr(),
-            input_tensor.numel(),
-            _stream_pointer(stream),
-        )
+        with torch.cuda.device(input_tensor.device):
+            stream = torch.cuda.current_stream(input_tensor.device)
+            self.noop(
+                input_tensor.data_ptr(),
+                output_tensor.data_ptr(),
+                input_tensor.numel(),
+                _stream_pointer(stream),
+            )
 
     def unpack_int6(
         self,
