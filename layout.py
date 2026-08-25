@@ -16,6 +16,7 @@ from comfy_kitchen.tensor import (
     register_layout_op,
 )
 
+from .native import load_native_cuda_library, unpack_int6 as unpack_int6_native
 from .prebuilt import load_prebuilt_w6_unpack_op
 
 
@@ -27,6 +28,9 @@ CONVROT_GROUP_SIZE = 256
 _LOGGER = logging.getLogger(__name__)
 _W6A8_CUDA_UNPACK_OP: Any | None = None
 _W6A8_CUDA_UNPACK_UNAVAILABLE = False
+_NATIVE_CUDA_UNPACK_OP: Any | None = None
+_NATIVE_CUDA_UNPACK_LIBRARY: Any | None = None
+_NATIVE_CUDA_UNPACK_UNAVAILABLE = False
 _W6A8_KITCHEN_FAILED_SHAPES: set[tuple[int, int, int, bool]] = set()
 _CONVROT_HADAMARD: dict[torch.device, torch.Tensor] = {}
 
@@ -67,9 +71,24 @@ def _kitchen_dtype_code(dtype: torch.dtype) -> int:
 
 
 def _load_w6a8_cuda_unpack_op(device: torch.device) -> Any | None:
-    """Load the packaged decoder, with JIT reserved for developers."""
+    """Load the opt-in standalone decoder, then the existing packaged decoder."""
 
     global _W6A8_CUDA_UNPACK_OP, _W6A8_CUDA_UNPACK_UNAVAILABLE
+    global _NATIVE_CUDA_UNPACK_OP, _NATIVE_CUDA_UNPACK_LIBRARY
+    global _NATIVE_CUDA_UNPACK_UNAVAILABLE
+
+    if os.environ.get("POTATOFORGE_NATIVE_CUDA") == "1":
+        if not _NATIVE_CUDA_UNPACK_UNAVAILABLE:
+            if _NATIVE_CUDA_UNPACK_LIBRARY is None:
+                _NATIVE_CUDA_UNPACK_LIBRARY = load_native_cuda_library()
+            if _NATIVE_CUDA_UNPACK_LIBRARY is not None:
+                if _NATIVE_CUDA_UNPACK_OP is None:
+                    _NATIVE_CUDA_UNPACK_OP = lambda qdata: unpack_int6_native(
+                        qdata,
+                        _NATIVE_CUDA_UNPACK_LIBRARY,
+                    )
+                return _NATIVE_CUDA_UNPACK_OP
+            _NATIVE_CUDA_UNPACK_UNAVAILABLE = True
 
     if _W6A8_CUDA_UNPACK_OP is None:
         _W6A8_CUDA_UNPACK_OP = load_prebuilt_w6_unpack_op(device)

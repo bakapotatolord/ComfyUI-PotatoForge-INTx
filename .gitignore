@@ -6,3 +6,8 @@ build/
 dist/
 .idea/
 .vscode/
+/native_cuda/build/
+/native_cuda/*.dll
+/native_cuda/*.so
+/native_cuda/*.dylib
+/.validation/

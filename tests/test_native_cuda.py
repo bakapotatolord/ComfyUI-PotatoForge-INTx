@@ -1,0 +1,105 @@
+import os
+import unittest
+
+import torch
+
+from native import load_native_cuda_library, unpack_int6
+
+
+def _pack_codes(codes):
+    if len(codes) % 4:
+        raise ValueError("code count must be a multiple of four")
+    packed = bytearray()
+    for offset in range(0, len(codes), 4):
+        word = 0
+        for index, code in enumerate(codes[offset : offset + 4]):
+            if not -32 <= code <= 31:
+                raise ValueError("INT6 code out of range")
+            word |= (code & 0x3F) << (6 * index)
+        packed.extend((word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF))
+    return packed
+
+
+def _reference_decode(packed_cpu, rows, groups_per_row):
+    values = []
+    flat = packed_cpu.tolist()
+    for row in range(rows):
+        row_start = row * groups_per_row * 3
+        for group in range(groups_per_row):
+            offset = row_start + group * 3
+            word = flat[offset] | (flat[offset + 1] << 8) | (flat[offset + 2] << 16)
+            for index in range(4):
+                value = (word >> (6 * index)) & 0x3F
+                values.append(value if value < 32 else value - 64)
+    return torch.tensor(values, dtype=torch.int8).reshape(rows, groups_per_row * 4)
+
+
+@unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+class TestNativeCuda(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = os.environ.get("POTATOFORGE_CUDA_LIBRARY")
+        cls.library = load_native_cuda_library(path) if path else load_native_cuda_library()
+        if cls.library is None:
+            raise unittest.SkipTest("standalone PotatoForge CUDA library is unavailable")
+        cls.device = torch.device("cuda")
+
+    def test_boundary_codes_and_cross_group_bytes_decode_exactly(self):
+        codes = [
+            -32,
+            -31,
+            -1,
+            0,
+            1,
+            30,
+            31,
+            -17,
+            16,
+            -8,
+            7,
+            23,
+        ]
+        packed_cpu = torch.tensor(_pack_codes(codes), dtype=torch.uint8)
+        packed = packed_cpu.to(self.device).reshape(1, -1).contiguous()
+        actual = unpack_int6(packed, self.library)
+        torch.cuda.synchronize(self.device)
+        expected = _reference_decode(packed_cpu, 1, 3).to(self.device)
+        self.assertTrue(torch.equal(actual, expected))
+
+    def test_random_matrix_matches_reference(self):
+        torch.manual_seed(1234)
+        rows = 5
+        groups_per_row = 7
+        codes = torch.randint(-32, 32, (rows, groups_per_row * 4), dtype=torch.int16)
+        packed_cpu = torch.tensor(
+            sum(
+                (
+                    list(_pack_codes(row.tolist()))
+                    for row in codes
+                ),
+                []
+            ),
+            dtype=torch.uint8,
+        )
+        packed = packed_cpu.to(self.device).reshape(rows, groups_per_row * 3).contiguous()
+        actual = unpack_int6(packed, self.library)
+        torch.cuda.synchronize(self.device)
+        expected = _reference_decode(packed_cpu, rows, groups_per_row).to(self.device)
+        self.assertTrue(torch.equal(actual, expected))
+
+    def test_non_default_current_stream_orders_native_work(self):
+        codes = [0, 1, -1, 31] * 2
+        packed_cpu = torch.tensor(_pack_codes(codes), dtype=torch.uint8)
+        expected = _reference_decode(packed_cpu, 1, 2).to(torch.int16)
+        stream = torch.cuda.Stream(device=self.device)
+        with torch.cuda.stream(stream):
+            packed = packed_cpu.to(self.device).reshape(1, -1).contiguous()
+            packed = packed.clone()
+            decoded = unpack_int6(packed, self.library)
+            consumed = decoded.to(torch.int16) + 1
+        stream.synchronize()
+        self.assertTrue(torch.equal((consumed - 1).cpu(), expected))
+
+
+if __name__ == "__main__":
+    unittest.main()

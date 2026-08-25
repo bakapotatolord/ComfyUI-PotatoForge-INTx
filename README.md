@@ -61,6 +61,52 @@ A packaged `.pyd` is loaded only when its exact Windows, Torch, CUDA, and GPU
 architecture requirements match the running environment. Other runtimes use
 the fallback chain above.
 
+## Experimental standalone CUDA backend
+
+This checkout also contains a project-local prototype that removes Torch and
+Python from the native ABI. `native.py` owns tensor validation, output
+allocation, and the current PyTorch CUDA stream; `native_cuda/potatoforge_cuda.cu`
+only receives raw pointers and launches the decoder through a small C ABI.
+
+Build it with the CUDA toolkit used for the experiment:
+
+```powershell
+python build_native_cuda.py --nvcc "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin\nvcc.exe"
+```
+
+The default targets are SM75, SM80, SM86, SM89, SM90, SM100, and SM120. The
+build statically links the CUDA runtime and, on Windows, the MSVC CRT; it does
+not require Torch headers, pybind11, or Python headers. Add `--ptx` only when a
+forward-compatibility experiment justifies the extra binary size and startup
+JIT cost.
+
+The standalone path is intentionally opt-in during validation:
+
+```powershell
+$env:POTATOFORGE_NATIVE_CUDA = "1"
+```
+
+It tries the standalone library, then preserves the existing exact-runtime
+`.pyd` path and Torch fallback. The loader never selects this DLL from
+`torch.version.cuda`; the native binary is selected by its path and ABI
+version. Run the overhead and old-vs-new measurements with:
+
+```powershell
+python benchmark_native_cuda.py --mode all --native-library native_cuda\build\potatoforge_cuda.dll
+```
+
+The native API is versioned at ABI 1 and returns status codes instead of
+throwing across the DLL boundary. It launches on the caller's stream and does
+not synchronize or allocate device memory. `record_stream()` is not added for
+the normal same-current-stream path; callers using side streams must preserve
+the usual PyTorch stream ordering and lifetime rules.
+
+The runtime-API implementation is deliberate: with a static CUDA runtime the
+library still needs the NVIDIA driver (`nvcuda.dll`) but not a user-installed
+CUDA toolkit. The Driver API could remove more runtime surface, but would add
+manual module loading and lifecycle code without helping this one-kernel
+prototype.
+
 ### Included prebuilt
 
 This checkout includes one Windows x64 prebuilt:

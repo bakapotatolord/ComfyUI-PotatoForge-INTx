@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import sys
 import types
 import unittest
@@ -177,6 +178,41 @@ class TestInt6CustomNode(unittest.TestCase):
                 sentinel,
             )
         load_prebuilt.assert_called_once_with(torch.device("cuda:0"))
+
+    def test_native_loader_is_opt_in_and_cached(self):
+        _, layout_globals, *_ = self._load_node()
+        native_library = object()
+        unpack = Mock(return_value="decoded")
+        load_native = Mock(return_value=native_library)
+        load_prebuilt = Mock(return_value=None)
+        qdata = object()
+        with (
+            patch.dict(
+                layout_globals,
+                {
+                    "_NATIVE_CUDA_UNPACK_OP": None,
+                    "_NATIVE_CUDA_UNPACK_LIBRARY": None,
+                    "_NATIVE_CUDA_UNPACK_UNAVAILABLE": False,
+                    "load_native_cuda_library": load_native,
+                    "unpack_int6_native": unpack,
+                    "load_prebuilt_w6_unpack_op": load_prebuilt,
+                },
+            ),
+            patch.dict(os.environ, {"POTATOFORGE_NATIVE_CUDA": "1"}),
+        ):
+            operation = layout_globals["_load_w6a8_cuda_unpack_op"](
+                torch.device("cuda:0")
+            )
+            self.assertIs(
+                operation,
+                layout_globals["_load_w6a8_cuda_unpack_op"](
+                    torch.device("cuda:0")
+                ),
+            )
+            self.assertEqual(operation(qdata), "decoded")
+        load_native.assert_called_once_with()
+        load_prebuilt.assert_not_called()
+        unpack.assert_called_once_with(qdata, native_library)
 
     def test_registers_loader_and_linear_fallback(self):
         node, _, ops, quant_ops, layouts, handlers, original_calls = self._load_node()
