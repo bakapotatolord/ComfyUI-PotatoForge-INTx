@@ -15,6 +15,7 @@ from typing import Sequence
 
 ABI_VERSION = 1
 DEFAULT_ARCHITECTURES = "7.5;8.0;8.6;8.9;9.0;10.0;12.0"
+DEFAULT_PTX_ARCHITECTURE = "10.0"
 SOURCE = Path(__file__).with_name("native_cuda") / "potatoforge_cuda.cu"
 DEFAULT_OUTPUT = (
     Path(__file__).with_name("native_cuda")
@@ -36,7 +37,7 @@ def _architecture_flags(architectures: list[str], include_ptx: bool) -> list[str
         digits = architecture.replace(".", "")
         flags.append(f"-gencode=arch=compute_{digits},code=sm_{digits}")
     if include_ptx:
-        digits = architectures[-1].replace(".", "")
+        digits = DEFAULT_PTX_ARCHITECTURE.replace(".", "")
         flags.append(f"-gencode=arch=compute_{digits},code=compute_{digits}")
     return flags
 
@@ -104,7 +105,7 @@ def _parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespa
     parser.add_argument(
         "--ptx",
         action="store_true",
-        help="also embed PTX for the highest requested architecture",
+        help="also embed one base compute_100 PTX fallback",
     )
     parser.add_argument(
         "--dry-run",
@@ -131,7 +132,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
         "architectures": architectures,
         "cuda_toolkit": _toolkit_version(nvcc),
         "library": parsed.output.name,
-        "ptx_for_highest_architecture": parsed.ptx,
+        "ptx_architecture": "compute_100" if parsed.ptx else None,
         "runtime_linkage": (
             "static CUDA runtime, static MSVC CRT on Windows"
             if os.name == "nt"

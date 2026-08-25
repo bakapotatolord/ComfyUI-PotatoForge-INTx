@@ -76,9 +76,10 @@ python build_native_cuda.py --nvcc "C:\Program Files\NVIDIA GPU Computing Toolki
 
 The default targets are SM75, SM80, SM86, SM89, SM90, SM100, and SM120. The
 build statically links the CUDA runtime and, on Windows, the MSVC CRT; it does
-not require Torch headers, pybind11, or Python headers. Add `--ptx` only when a
-forward-compatibility experiment justifies the extra binary size and startup
-JIT cost.
+not require Torch headers, pybind11, or Python headers. Add `--ptx` for the
+standard release candidate to embed one base `compute_100` PTX fallback; it
+adds a future-SM JIT path without adding architecture-specific PTX variants.
+The known SM cubins remain the normal path.
 
 The standalone path is intentionally opt-in during validation:
 

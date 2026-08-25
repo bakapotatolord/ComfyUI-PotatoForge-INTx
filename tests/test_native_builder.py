@@ -37,11 +37,11 @@ class TestNativeBuilder(unittest.TestCase):
         self.assertFalse(any("torch" in argument.lower() for argument in command))
         self.assertFalse(any("python" in argument.lower() for argument in command))
 
-    def test_ptx_is_explicit_and_only_for_the_highest_target(self):
+    def test_ptx_uses_one_base_forward_compatible_target(self):
         flags = self.builder._architecture_flags(["7.5", "12.0"], True)
         self.assertEqual(
             flags[-1],
-            "-gencode=arch=compute_120,code=compute_120",
+            "-gencode=arch=compute_100,code=compute_100",
         )
 
 
