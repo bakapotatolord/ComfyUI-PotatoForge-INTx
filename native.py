@@ -219,7 +219,11 @@ def load_native_cuda_library(
             continue
         try:
             _NATIVE_LIBRARY = NativeCudaLibrary(candidate)
-            _LOGGER.info("PotatoForge CUDA backend: native")
+            _LOGGER.info(
+                "PotatoForge INT6 backend: native CUDA (ABI %d; DLL %s)",
+                ABI_VERSION,
+                candidate,
+            )
             return _NATIVE_LIBRARY
         except NativeCudaError as error:
             failures.append(str(error))

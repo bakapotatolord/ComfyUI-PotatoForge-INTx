@@ -122,6 +122,7 @@ def load_prebuilt_w6_unpack_op(device: torch.device) -> Any | None:
         return None
     try:
         torch.ops.load_library(str(library_path))
+        _LOGGER.info("PotatoForge INT6 backend: ATen extension (%s)", library_path)
         return torch.ops.potatoforge_int6.unpack
     except Exception:
         _LOGGER.exception("Could not load W6 CUDA prebuilt: %s", library_path)
