@@ -48,37 +48,33 @@ is absent. It selects the best correct path for each Linear call:
 ```text
 packed W6 checkpoint
   -> packaged CUDA 12.8 native decoder, when present and supported
-  -> matching legacy ATen decoder, when present
-  -> Torch W6 decoder otherwise
+  -> Torch/reference W6 decoder otherwise
   -> Comfy Kitchen INT8 linear, when that call is supported
   -> reconstructed-weight torch.nn.functional.linear otherwise
 ```
 
 The last path is slower, but it is the correctness fallback. A warning that no
-matching prebuilt was found therefore means that acceleration is unavailable;
-it does not mean the checkpoint is unsupported.
-
-A packaged `.pyd` is loaded only when its exact Windows, Torch, CUDA, and GPU
-architecture requirements match the running environment. Other runtimes use
-the fallback chain above.
+native CUDA library was found therefore means that native acceleration is
+unavailable; it does not mean the checkpoint is unsupported.
 
 ## Native CUDA backend
 
 PotatoForge includes a precompiled Windows x64 CUDA backend for INT6 inference.
 It supports NVIDIA GPUs with SM75/Turing and newer. Users do not need to
 install CUDA Toolkit, `nvcc`, Visual Studio, or Torch headers. If the native
-DLL cannot load, PotatoForge falls back automatically to the legacy ATen
-extension and then the Torch/reference path.
+DLL cannot load, `auto` falls back to the Torch/reference path.
 
-The native ABI remains independent of Torch, ATen, Python, and pybind11.
+The native ABI remains independent of Torch and Python bindings.
 `native.py` owns tensor validation, output allocation, and the current PyTorch
 CUDA stream; `native_cuda/potatoforge_cuda.cu` only receives raw pointers and
 launches the decoder through the C ABI.
 
-Set this developer override to force the legacy ATen path:
+Select the production backend with this developer/runtime setting:
 
 ```powershell
-$env:POTATOFORGE_NATIVE_CUDA = "0"
+$env:POTATOFORGE_INT6_BACKEND = "auto"       # default: native, then reference
+# $env:POTATOFORGE_INT6_BACKEND = "native"   # require native; error on failure
+# $env:POTATOFORGE_INT6_BACKEND = "reference" # force Torch/reference
 ```
 
 ### Developer build
@@ -94,7 +90,7 @@ python build_native_cuda.py --nvcc "C:\Program Files\NVIDIA GPU Computing Toolki
 
 The default targets are SM75, SM80, SM86, SM89, SM90, SM100, and SM120. The
 build statically links the CUDA runtime and, on Windows, the MSVC CRT; it does
-not require Torch headers, pybind11, or Python headers. Add `--ptx` for the
+not require Torch or Python headers. Add `--ptx` for the
 standard release candidate to embed one base `compute_100` PTX fallback; it
 adds a future-SM JIT path without adding architecture-specific PTX variants.
 The known SM cubins remain the normal path.
@@ -106,17 +102,16 @@ release artifact there only when preparing a release package.
 The native path can be tested explicitly with:
 
 ```powershell
-$env:POTATOFORGE_NATIVE_CUDA = "1"
+$env:POTATOFORGE_INT6_BACKEND = "native"
 $env:POTATOFORGE_CUDA_LIBRARY = "native_cuda\build\potatoforge_cuda_ptx.dll"
 ```
 
-It tries the native library, then preserves the existing exact-runtime `.pyd`
-path and Torch fallback. The loader never selects this DLL from
-`torch.version.cuda`; the native binary is selected by its path and ABI
-version. Run the overhead and old-vs-new measurements with:
+The loader never selects this DLL from `torch.version.cuda`; the native binary
+is selected by its path and ABI version. Run the native/reference measurements
+with:
 
 ```powershell
-python benchmark_native_cuda.py --mode all --native-library native_cuda\build\potatoforge_cuda.dll
+python benchmark_native_cuda.py --native-library native_cuda\build\potatoforge_cuda.dll
 ```
 
 The native API is versioned at ABI 1 and returns status codes instead of
@@ -127,11 +122,9 @@ the usual PyTorch stream ordering and lifetime rules.
 
 The runtime-API implementation is deliberate: with a static CUDA runtime the
 library still needs the NVIDIA driver (`nvcuda.dll`) but not a user-installed
-CUDA toolkit. The Driver API could remove more runtime surface, but would add
-manual module loading and lifecycle code without helping this one-kernel
-prototype.
+CUDA toolkit.
 
-### Included prebuilt
+### Included release DLL
 
 This checkout includes one Windows x64 native release DLL:
 
@@ -144,15 +137,11 @@ ABI:           1
 SHA-256:       046321D991041D4644F02DC2622CB0CEAE0F97381072AF5C2EF33F11CD6576E0
 ```
 
-The legacy exact-runtime `.pyd` remains in the package as a transitional
-fallback while additional installations are validated. It is not a second
-long-term native implementation target.
-
 ## Troubleshooting
 
 | Message or symptom                  | Meaning and action                                                                                                                                                      |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `No matching W6 CUDA prebuilt`      | Expected when the installed Torch/CUDA/GPU does not match a shipped artifact. The node uses the Torch decoder; add a tested prebuilt only if native decoding is needed. |
+| `PotatoForge native CUDA backend unavailable` | In `auto`, the node uses the Torch/reference decoder. In `native`, the error is returned so the missing or incompatible DLL can be fixed. |
 | `W6 CUDA Kitchen path unavailable`  | Kitchen could not run that shape or call. That shape falls back to reconstructed weights while other shapes can still use Kitchen.                                      |
 | Slow generation                     | Confirm whether the native decoder and Kitchen path are active before comparing timings. The Torch/reconstructed-weight fallback trades speed for broad correctness.    |
 | `Missing INT6 rowwise weight scale` | The checkpoint is incomplete or does not follow the storage contract above.                                                                                             |

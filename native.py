@@ -33,7 +33,6 @@ class NativeCudaLibrary:
     _REQUIRED_SYMBOLS = (
         "potatoforge_cuda_abi_version",
         "potatoforge_cuda_last_error",
-        "potatoforge_noop",
         "potatoforge_unpack_int6",
     )
 
@@ -73,13 +72,6 @@ class NativeCudaLibrary:
         self._library.potatoforge_cuda_last_error.restype = ctypes.c_char_p
 
         pointer = ctypes.c_void_p
-        self._library.potatoforge_noop.argtypes = [
-            pointer,
-            pointer,
-            ctypes.c_uint32,
-            pointer,
-        ]
-        self._library.potatoforge_noop.restype = ctypes.c_int32
         self._library.potatoforge_unpack_int6.argtypes = [
             pointer,
             pointer,
@@ -115,31 +107,6 @@ class NativeCudaLibrary:
         else:
             category = "native CUDA launch failure"
         raise NativeCudaError(f"{category}: {detail} (status {status})")
-
-    def noop(
-        self,
-        input_ptr: int | None,
-        output_ptr: int | None,
-        n: int,
-        stream_ptr: int | None,
-    ) -> None:
-        status = self._library.potatoforge_noop(
-            self._pointer(input_ptr),
-            self._pointer(output_ptr),
-            ctypes.c_uint32(n),
-            self._pointer(stream_ptr),
-        )
-        self._check_status(int(status))
-
-    def noop_tensors(self, input_tensor: torch.Tensor, output_tensor: torch.Tensor) -> None:
-        with torch.cuda.device(input_tensor.device):
-            stream = torch.cuda.current_stream(input_tensor.device)
-            self.noop(
-                input_tensor.data_ptr(),
-                output_tensor.data_ptr(),
-                input_tensor.numel(),
-                _stream_pointer(stream),
-            )
 
     def unpack_int6(
         self,

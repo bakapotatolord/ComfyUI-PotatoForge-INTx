@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -16,8 +15,12 @@ from comfy_kitchen.tensor import (
     register_layout_op,
 )
 
-from .native import load_native_cuda_library, unpack_int6 as unpack_int6_native
-from .prebuilt import load_prebuilt_w6_unpack_op
+from .native import (
+    NativeCudaError,
+    load_native_cuda_library,
+    native_cuda_load_error,
+    unpack_int6 as unpack_int6_native,
+)
 
 
 LAYOUT_NAME = "Int6RowwiseLayout"
@@ -26,11 +29,10 @@ VALUES_PER_GROUP = 4
 BYTES_PER_GROUP = 3
 CONVROT_GROUP_SIZE = 256
 _LOGGER = logging.getLogger(__name__)
-_W6A8_CUDA_UNPACK_OP: Any | None = None
-_W6A8_CUDA_UNPACK_UNAVAILABLE = False
 _NATIVE_CUDA_UNPACK_OP: Any | None = None
 _NATIVE_CUDA_UNPACK_LIBRARY: Any | None = None
 _NATIVE_CUDA_UNPACK_UNAVAILABLE = False
+_REFERENCE_BACKEND_LOGGED = False
 _W6A8_KITCHEN_FAILED_SHAPES: set[tuple[int, int, int, bool]] = set()
 _CONVROT_HADAMARD: dict[torch.device, torch.Tensor] = {}
 
@@ -70,55 +72,52 @@ def _kitchen_dtype_code(dtype: torch.dtype) -> int:
     raise ValueError(f"Unsupported Kitchen INT8 output dtype: {dtype}")
 
 
-def _load_w6a8_cuda_unpack_op(device: torch.device) -> Any | None:
-    """Load the standalone decoder by default, then the existing packaged decoder."""
-
-    global _W6A8_CUDA_UNPACK_OP, _W6A8_CUDA_UNPACK_UNAVAILABLE
-    global _NATIVE_CUDA_UNPACK_OP, _NATIVE_CUDA_UNPACK_LIBRARY
-    global _NATIVE_CUDA_UNPACK_UNAVAILABLE
-
-    if os.environ.get("POTATOFORGE_NATIVE_CUDA", "1") != "0":
-        if not _NATIVE_CUDA_UNPACK_UNAVAILABLE:
-            if _NATIVE_CUDA_UNPACK_LIBRARY is None:
-                _NATIVE_CUDA_UNPACK_LIBRARY = load_native_cuda_library()
-            if _NATIVE_CUDA_UNPACK_LIBRARY is not None:
-                if _NATIVE_CUDA_UNPACK_OP is None:
-                    _NATIVE_CUDA_UNPACK_OP = lambda qdata: unpack_int6_native(
-                        qdata,
-                        _NATIVE_CUDA_UNPACK_LIBRARY,
-                    )
-                return _NATIVE_CUDA_UNPACK_OP
-            _NATIVE_CUDA_UNPACK_UNAVAILABLE = True
-
-    if _W6A8_CUDA_UNPACK_OP is None:
-        _W6A8_CUDA_UNPACK_OP = load_prebuilt_w6_unpack_op(device)
-    if _W6A8_CUDA_UNPACK_OP is None and os.environ.get("POTATOFORGE_W6A8_JIT") == "1":
-        try:
-            from torch.utils.cpp_extension import load
-
-            load(
-                name="potatoforge_int6_unpack_jit",
-                sources=[
-                    str(Path(__file__).with_name("int6_unpack.cpp")),
-                    str(Path(__file__).with_name("int6_unpack.cu")),
-                ],
-                extra_cflags=["/Zc:preprocessor"],
-                extra_cuda_cflags=["-O3", "-Xcompiler", "/Zc:preprocessor"],
-                with_cuda=True,
-                is_python_module=False,
-                verbose=False,
-            )
-            _W6A8_CUDA_UNPACK_OP = torch.ops.potatoforge_int6.unpack
-        except Exception:
-            _W6A8_CUDA_UNPACK_UNAVAILABLE = True
-            raise
-    if _W6A8_CUDA_UNPACK_OP is None:
-        _LOGGER.warning(
-            "No matching W6 CUDA prebuilt; using the Torch decoder. "
-            "Set POTATOFORGE_W6A8_JIT=1 only for developer builds."
+def _backend_mode() -> str:
+    mode = os.environ.get("POTATOFORGE_INT6_BACKEND", "auto").strip().lower()
+    if mode not in {"auto", "native", "reference"}:
+        raise ValueError(
+            "POTATOFORGE_INT6_BACKEND must be one of: auto, native, reference"
         )
-        _W6A8_CUDA_UNPACK_UNAVAILABLE = True
-    return _W6A8_CUDA_UNPACK_OP
+    return mode
+
+
+def _native_backend_error() -> NativeCudaError:
+    detail = native_cuda_load_error() or "native CUDA library is unavailable"
+    return NativeCudaError(f"PotatoForge native CUDA backend unavailable: {detail}")
+
+
+def _load_w6a8_cuda_unpack_op() -> Any | None:
+    """Load the standalone decoder or return None for the Torch/reference path."""
+
+    global _NATIVE_CUDA_UNPACK_OP, _NATIVE_CUDA_UNPACK_LIBRARY
+    global _NATIVE_CUDA_UNPACK_UNAVAILABLE, _REFERENCE_BACKEND_LOGGED
+
+    mode = _backend_mode()
+    if mode == "reference":
+        if not _REFERENCE_BACKEND_LOGGED:
+            _LOGGER.info("PotatoForge INT6 backend: Torch/reference")
+            _REFERENCE_BACKEND_LOGGED = True
+        return None
+
+    if _NATIVE_CUDA_UNPACK_UNAVAILABLE:
+        if mode == "native":
+            raise _native_backend_error()
+        return None
+
+    if _NATIVE_CUDA_UNPACK_LIBRARY is None:
+        _NATIVE_CUDA_UNPACK_LIBRARY = load_native_cuda_library()
+    if _NATIVE_CUDA_UNPACK_LIBRARY is not None:
+        if _NATIVE_CUDA_UNPACK_OP is None:
+            _NATIVE_CUDA_UNPACK_OP = lambda qdata: unpack_int6_native(
+                qdata,
+                _NATIVE_CUDA_UNPACK_LIBRARY,
+            )
+        return _NATIVE_CUDA_UNPACK_OP
+
+    _NATIVE_CUDA_UNPACK_UNAVAILABLE = True
+    if mode == "native":
+        raise _native_backend_error()
+    return None
 
 
 def validate_int6_rowwise_scale_values(scale: torch.Tensor) -> None:
@@ -198,7 +197,7 @@ def _try_w6a8_kitchen_linear(
 ) -> torch.Tensor | None:
     """Run packed W6 through CUDA unpacking and Kitchen's INT8 linear op."""
 
-    global _W6A8_CUDA_UNPACK_UNAVAILABLE
+    global _NATIVE_CUDA_UNPACK_UNAVAILABLE
 
     if (
         input_tensor.ndim < 1
@@ -216,16 +215,19 @@ def _try_w6a8_kitchen_linear(
     if shape in _W6A8_KITCHEN_FAILED_SHAPES:
         return None
 
+    backend_mode = _backend_mode()
     try:
         _validate_storage(weight._qdata, weight._params)
         activations = input_tensor.reshape(activation_rows, in_features).contiguous()
-        if _W6A8_CUDA_UNPACK_UNAVAILABLE:
+        if backend_mode == "reference" or _NATIVE_CUDA_UNPACK_UNAVAILABLE:
+            if backend_mode == "native" and _NATIVE_CUDA_UNPACK_UNAVAILABLE:
+                raise _native_backend_error()
             int8_weight = _unpack_w6_codes(
                 weight._qdata.contiguous(), out_features, in_features
             )
         else:
             try:
-                unpack_op = _load_w6a8_cuda_unpack_op(input_tensor.device)
+                unpack_op = _load_w6a8_cuda_unpack_op()
                 if unpack_op is None:
                     int8_weight = _unpack_w6_codes(
                         weight._qdata.contiguous(), out_features, in_features
@@ -233,8 +235,12 @@ def _try_w6a8_kitchen_linear(
                 else:
                     int8_weight = unpack_op(weight._qdata.contiguous())
             except Exception:
-                _W6A8_CUDA_UNPACK_UNAVAILABLE = True
-                _LOGGER.exception("W6 CUDA unpack unavailable; using the torch decoder.")
+                if backend_mode == "native":
+                    raise
+                _NATIVE_CUDA_UNPACK_UNAVAILABLE = True
+                _LOGGER.exception(
+                    "Native CUDA unpack unavailable; using the Torch/reference decoder."
+                )
                 int8_weight = _unpack_w6_codes(
                     weight._qdata.contiguous(), out_features, in_features
                 )
@@ -251,6 +257,8 @@ def _try_w6a8_kitchen_linear(
             weight._params.convrot_groupsize,
         )
         return output.reshape(*input_tensor.shape[:-1], out_features)
+    except NativeCudaError:
+        raise
     except Exception:
         _W6A8_KITCHEN_FAILED_SHAPES.add(shape)
         _LOGGER.exception("W6 CUDA Kitchen path unavailable; using torch linear.")

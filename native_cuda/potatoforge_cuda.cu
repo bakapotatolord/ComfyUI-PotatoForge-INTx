@@ -93,20 +93,6 @@ const char* POTATOFORGE_CUDA_CALL potatoforge_cuda_last_error(void) {
     return last_error;
 }
 
-int32_t POTATOFORGE_CUDA_CALL potatoforge_noop(
-    const void* input,
-    void* output,
-    uint32_t n,
-    potatoforge_cuda_stream_t stream
-) {
-    (void)input;
-    (void)output;
-    (void)n;
-    (void)stream;
-    set_last_error("success");
-    return POTATOFORGE_CUDA_SUCCESS;
-}
-
 int32_t POTATOFORGE_CUDA_CALL potatoforge_unpack_int6(
     const uint8_t* packed,
     int8_t* output,

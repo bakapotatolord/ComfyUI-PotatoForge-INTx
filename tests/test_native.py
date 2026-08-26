@@ -149,16 +149,18 @@ class TestNativeAbi(unittest.TestCase):
         return types.SimpleNamespace(
             potatoforge_cuda_abi_version=FakeCtypesFunction(version),
             potatoforge_cuda_last_error=FakeCtypesFunction(b"success"),
-            potatoforge_noop=FakeCtypesFunction(0),
             potatoforge_unpack_int6=FakeCtypesFunction(0),
         )
 
-    def test_checks_abi_version_and_configures_symbols(self):
+    def test_checks_abi_version_and_configures_unpack_symbol(self):
         fake_library = self._fake_library()
         with patch.object(self.native.ctypes, "CDLL", return_value=fake_library):
             library = self.native.NativeCudaLibrary("potatoforge_cuda.dll")
-        library.noop(0, 0, 0, 0)
-        self.assertEqual(fake_library.potatoforge_noop.argtypes[-1], self.native.ctypes.c_void_p)
+        library.unpack_int6(0, 0, 0, 0)
+        self.assertEqual(
+            fake_library.potatoforge_unpack_int6.argtypes[-1],
+            self.native.ctypes.c_void_p,
+        )
 
     def test_rejects_abi_version_mismatch(self):
         with patch.object(
