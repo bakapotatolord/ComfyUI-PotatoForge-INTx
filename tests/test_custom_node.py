@@ -162,16 +162,19 @@ class TestInt6CustomNode(unittest.TestCase):
             original_calls,
         )
 
-    def test_prebuilt_loader_receives_the_active_device(self):
+    def test_prebuilt_loader_receives_the_active_device_when_native_is_disabled(self):
         _, layout_globals, *_ = self._load_node()
         sentinel = object()
         load_prebuilt = Mock(return_value=sentinel)
-        with patch.dict(
-            layout_globals,
-            {
-                "_W6A8_CUDA_UNPACK_OP": None,
-                "load_prebuilt_w6_unpack_op": load_prebuilt,
-            },
+        with (
+            patch.dict(os.environ, {"POTATOFORGE_NATIVE_CUDA": "0"}),
+            patch.dict(
+                layout_globals,
+                {
+                    "_W6A8_CUDA_UNPACK_OP": None,
+                    "load_prebuilt_w6_unpack_op": load_prebuilt,
+                },
+            ),
         ):
             self.assertIs(
                 layout_globals["_load_w6a8_cuda_unpack_op"](torch.device("cuda:0")),
@@ -179,7 +182,7 @@ class TestInt6CustomNode(unittest.TestCase):
             )
         load_prebuilt.assert_called_once_with(torch.device("cuda:0"))
 
-    def test_native_loader_is_opt_in_and_cached(self):
+    def test_native_loader_is_default_and_cached(self):
         _, layout_globals, *_ = self._load_node()
         native_library = object()
         unpack = Mock(return_value="decoded")
@@ -198,7 +201,7 @@ class TestInt6CustomNode(unittest.TestCase):
                     "load_prebuilt_w6_unpack_op": load_prebuilt,
                 },
             ),
-            patch.dict(os.environ, {"POTATOFORGE_NATIVE_CUDA": "1"}),
+            patch.dict(os.environ, {}, clear=True),
         ):
             operation = layout_globals["_load_w6a8_cuda_unpack_op"](
                 torch.device("cuda:0")
@@ -213,6 +216,34 @@ class TestInt6CustomNode(unittest.TestCase):
         load_native.assert_called_once_with()
         load_prebuilt.assert_not_called()
         unpack.assert_called_once_with(qdata, native_library)
+
+    def test_native_loader_can_be_disabled(self):
+        _, layout_globals, *_ = self._load_node()
+        fallback = object()
+        load_native = Mock(return_value=object())
+        load_prebuilt = Mock(return_value=fallback)
+        with (
+            patch.dict(os.environ, {"POTATOFORGE_NATIVE_CUDA": "0"}),
+            patch.dict(
+                layout_globals,
+                {
+                    "_NATIVE_CUDA_UNPACK_OP": None,
+                    "_NATIVE_CUDA_UNPACK_LIBRARY": None,
+                    "_NATIVE_CUDA_UNPACK_UNAVAILABLE": False,
+                    "_W6A8_CUDA_UNPACK_OP": None,
+                    "load_native_cuda_library": load_native,
+                    "load_prebuilt_w6_unpack_op": load_prebuilt,
+                },
+            ),
+        ):
+            self.assertIs(
+                layout_globals["_load_w6a8_cuda_unpack_op"](
+                    torch.device("cuda:0")
+                ),
+                fallback,
+            )
+        load_native.assert_not_called()
+        load_prebuilt.assert_called_once_with(torch.device("cuda:0"))
 
     def test_native_load_failure_uses_existing_fallback(self):
         _, layout_globals, *_ = self._load_node()

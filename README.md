@@ -47,7 +47,8 @@ is absent. It selects the best correct path for each Linear call:
 
 ```text
 packed W6 checkpoint
-  -> matching packaged CUDA decoder, when present
+  -> packaged CUDA 12.8 native decoder, when present and supported
+  -> matching legacy ATen decoder, when present
   -> Torch W6 decoder otherwise
   -> Comfy Kitchen INT8 linear, when that call is supported
   -> reconstructed-weight torch.nn.functional.linear otherwise
@@ -61,12 +62,29 @@ A packaged `.pyd` is loaded only when its exact Windows, Torch, CUDA, and GPU
 architecture requirements match the running environment. Other runtimes use
 the fallback chain above.
 
-## Experimental standalone CUDA backend
+## Native CUDA backend
 
-This checkout also contains a project-local prototype that removes Torch and
-Python from the native ABI. `native.py` owns tensor validation, output
-allocation, and the current PyTorch CUDA stream; `native_cuda/potatoforge_cuda.cu`
-only receives raw pointers and launches the decoder through a small C ABI.
+PotatoForge includes a precompiled Windows x64 CUDA backend for INT6 inference.
+It supports NVIDIA GPUs with SM75/Turing and newer. Users do not need to
+install CUDA Toolkit, `nvcc`, Visual Studio, or Torch headers. If the native
+DLL cannot load, PotatoForge falls back automatically to the legacy ATen
+extension and then the Torch/reference path.
+
+The native ABI remains independent of Torch, ATen, Python, and pybind11.
+`native.py` owns tensor validation, output allocation, and the current PyTorch
+CUDA stream; `native_cuda/potatoforge_cuda.cu` only receives raw pointers and
+launches the decoder through the C ABI.
+
+Set this developer override to force the legacy ATen path:
+
+```powershell
+$env:POTATOFORGE_NATIVE_CUDA = "0"
+```
+
+### Developer build
+
+The build script is for maintainers only. Normal users should use the shipped
+DLL and do not need a local CUDA Toolkit installation.
 
 Build it with the CUDA toolkit used for the experiment:
 
@@ -81,14 +99,19 @@ standard release candidate to embed one base `compute_100` PTX fallback; it
 adds a future-SM JIT path without adding architecture-specific PTX variants.
 The known SM cubins remain the normal path.
 
-The standalone path is intentionally opt-in during validation:
+The release DLL is tracked at `native_cuda/potatoforge_cuda.dll`. Maintainer
+build outputs under `native_cuda/build/` remain ignored; copy a verified
+release artifact there only when preparing a release package.
+
+The native path can be tested explicitly with:
 
 ```powershell
 $env:POTATOFORGE_NATIVE_CUDA = "1"
+$env:POTATOFORGE_CUDA_LIBRARY = "native_cuda\build\potatoforge_cuda_ptx.dll"
 ```
 
-It tries the standalone library, then preserves the existing exact-runtime
-`.pyd` path and Torch fallback. The loader never selects this DLL from
+It tries the native library, then preserves the existing exact-runtime `.pyd`
+path and Torch fallback. The loader never selects this DLL from
 `torch.version.cuda`; the native binary is selected by its path and ABI
 version. Run the overhead and old-vs-new measurements with:
 
@@ -110,18 +133,20 @@ prototype.
 
 ### Included prebuilt
 
-This checkout includes one Windows x64 prebuilt:
+This checkout includes one Windows x64 native release DLL:
 
 ```text
-Torch:         2.12.0+cu130
-PyTorch CUDA:  13.0
-GPU images:    7.5;8.0;8.6;8.9;9.0+PTX
+CUDA toolkit:  12.8
+Runtime:       static CUDA and MSVC runtimes
+GPU images:    SM75;SM80;SM86;SM89;SM90;SM100;SM120
+PTX fallback:  compute_100
+ABI:           1
+SHA-256:       046321D991041D4644F02DC2622CB0CEAE0F97381072AF5C2EF33F11CD6576E0
 ```
 
-It is selected through the adjacent `manifest.json`. The `+PTX` image is a
-best-effort forward-compatibility path, not a performance guarantee. A GPU or
-Torch/CUDA runtime outside this prebuilt's scope simply follows the fallback
-chain above.
+The legacy exact-runtime `.pyd` remains in the package as a transitional
+fallback while additional installations are validated. It is not a second
+long-term native implementation target.
 
 ## Troubleshooting
 

@@ -71,13 +71,13 @@ def _kitchen_dtype_code(dtype: torch.dtype) -> int:
 
 
 def _load_w6a8_cuda_unpack_op(device: torch.device) -> Any | None:
-    """Load the opt-in standalone decoder, then the existing packaged decoder."""
+    """Load the standalone decoder by default, then the existing packaged decoder."""
 
     global _W6A8_CUDA_UNPACK_OP, _W6A8_CUDA_UNPACK_UNAVAILABLE
     global _NATIVE_CUDA_UNPACK_OP, _NATIVE_CUDA_UNPACK_LIBRARY
     global _NATIVE_CUDA_UNPACK_UNAVAILABLE
 
-    if os.environ.get("POTATOFORGE_NATIVE_CUDA") == "1":
+    if os.environ.get("POTATOFORGE_NATIVE_CUDA", "1") != "0":
         if not _NATIVE_CUDA_UNPACK_UNAVAILABLE:
             if _NATIVE_CUDA_UNPACK_LIBRARY is None:
                 _NATIVE_CUDA_UNPACK_LIBRARY = load_native_cuda_library()
