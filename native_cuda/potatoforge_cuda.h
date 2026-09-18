@@ -30,6 +30,14 @@ POTATOFORGE_CUDA_API const char* POTATOFORGE_CUDA_CALL
 potatoforge_cuda_last_error(void);
 
 POTATOFORGE_CUDA_API int32_t POTATOFORGE_CUDA_CALL
+potatoforge_unpack_int5(
+    const uint8_t* packed,
+    int8_t* output,
+    uint32_t total_groups,
+    potatoforge_cuda_stream_t stream
+);
+
+POTATOFORGE_CUDA_API int32_t POTATOFORGE_CUDA_CALL
 potatoforge_unpack_int6(
     const uint8_t* packed,
     int8_t* output,

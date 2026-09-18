@@ -62,6 +62,9 @@ class FakeNativeLibrary:
     def unpack_int6(self, packed_ptr, output_ptr, total_groups, stream_ptr):
         self.calls.append((packed_ptr, output_ptr, total_groups, stream_ptr))
 
+    def unpack_int5(self, packed_ptr, output_ptr, total_groups, stream_ptr):
+        self.calls.append(("int5", packed_ptr, output_ptr, total_groups, stream_ptr))
+
 
 class TestNativeWrapper(unittest.TestCase):
     def setUp(self):
@@ -107,6 +110,38 @@ class TestNativeWrapper(unittest.TestCase):
             self.assertIs(self.native.unpack_int6(packed, library), output)
         self.assertEqual(library.calls, [(111, 222, 4, 777)])
 
+    def test_int5_uses_five_byte_groups_and_eight_output_values(self):
+        packed = FakeTensor(shape=(2, 5), pointer=311)
+        output = FakeTensor(shape=(2, 8), dtype=torch.int8, pointer=322)
+        library = FakeNativeLibrary()
+        with (
+            patch.object(self.native.torch, "empty", return_value=output),
+            patch.object(
+                self.native.torch.cuda,
+                "current_stream",
+                return_value=types.SimpleNamespace(cuda_stream=888),
+            ),
+            patch.object(
+                self.native.torch.cuda,
+                "device",
+                return_value=nullcontext(),
+            ),
+        ):
+            self.assertIs(self.native.unpack_int5(packed, library), output)
+        self.assertEqual(library.calls, [("int5", 311, 322, 2, 888)])
+
+    def test_int5_validates_packed_width_and_native_limits(self):
+        library = FakeNativeLibrary()
+        cases = (
+            (FakeTensor(shape=(1, 3)), "divisible by 5"),
+            (FakeTensor(shape=(self.native.UINT32_MAX, 10)), "native limits"),
+        )
+        for tensor, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.native.unpack_int5(tensor, library)
+        self.assertEqual(library.calls, [])
+
     def test_no_record_stream_or_synchronization_is_added(self):
         packed = FakeTensor()
         output = FakeTensor(dtype=torch.int8, pointer=202)
@@ -145,10 +180,11 @@ class TestNativeAbi(unittest.TestCase):
     def setUp(self):
         self.native = _load_native_module()
 
-    def _fake_library(self, version=1):
+    def _fake_library(self, version=2):
         return types.SimpleNamespace(
             potatoforge_cuda_abi_version=FakeCtypesFunction(version),
             potatoforge_cuda_last_error=FakeCtypesFunction(b"success"),
+            potatoforge_unpack_int5=FakeCtypesFunction(0),
             potatoforge_unpack_int6=FakeCtypesFunction(0),
         )
 
@@ -157,8 +193,13 @@ class TestNativeAbi(unittest.TestCase):
         with patch.object(self.native.ctypes, "CDLL", return_value=fake_library):
             library = self.native.NativeCudaLibrary("potatoforge_cuda.dll")
         library.unpack_int6(0, 0, 0, 0)
+        library.unpack_int5(0, 0, 0, 0)
         self.assertEqual(
             fake_library.potatoforge_unpack_int6.argtypes[-1],
+            self.native.ctypes.c_void_p,
+        )
+        self.assertEqual(
+            fake_library.potatoforge_unpack_int5.argtypes[-1],
             self.native.ctypes.c_void_p,
         )
 
@@ -166,7 +207,7 @@ class TestNativeAbi(unittest.TestCase):
         with patch.object(
             self.native.ctypes,
             "CDLL",
-            return_value=self._fake_library(version=2),
+            return_value=self._fake_library(version=1),
         ):
             with self.assertRaisesRegex(self.native.NativeCudaError, "ABI mismatch"):
                 self.native.NativeCudaLibrary("potatoforge_cuda.dll")

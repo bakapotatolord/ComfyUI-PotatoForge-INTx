@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Sequence
 
 
-ABI_VERSION = 1
+ABI_VERSION = 2
+NATIVE_EXPORTS = ["potatoforge_unpack_int5", "potatoforge_unpack_int6"]
 DEFAULT_ARCHITECTURES = "7.5;8.0;8.6;8.9;9.0;10.0;12.0"
 DEFAULT_PTX_ARCHITECTURE = "10.0"
 SOURCE = Path(__file__).with_name("native_cuda") / "potatoforge_cuda.cu"
@@ -131,6 +132,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
         "abi_version": ABI_VERSION,
         "architectures": architectures,
         "cuda_toolkit": _toolkit_version(nvcc),
+        "exports": NATIVE_EXPORTS,
         "library": parsed.output.name,
         "ptx_architecture": "compute_100" if parsed.ptx else None,
         "runtime_linkage": (

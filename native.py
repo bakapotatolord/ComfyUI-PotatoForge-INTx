@@ -7,13 +7,14 @@ import logging
 import os
 import platform
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 UINT32_MAX = (1 << 32) - 1
 INT64_MAX = (1 << 63) - 1
 _LOGGER = logging.getLogger(__name__)
@@ -21,6 +22,18 @@ _NATIVE_ROOT = Path(__file__).with_name("native_cuda")
 _LOAD_ATTEMPTED = False
 _NATIVE_LIBRARY: "NativeCudaLibrary | None" = None
 _NATIVE_LOAD_ERROR: str | None = None
+
+
+@dataclass(frozen=True)
+class _PackedFormat:
+    label: str
+    values_per_group: int
+    bytes_per_group: int
+    native_symbol: str
+
+
+_INT5_FORMAT = _PackedFormat("INT5", 8, 5, "potatoforge_unpack_int5")
+_INT6_FORMAT = _PackedFormat("INT6", 4, 3, "potatoforge_unpack_int6")
 
 
 class NativeCudaError(RuntimeError):
@@ -33,6 +46,7 @@ class NativeCudaLibrary:
     _REQUIRED_SYMBOLS = (
         "potatoforge_cuda_abi_version",
         "potatoforge_cuda_last_error",
+        "potatoforge_unpack_int5",
         "potatoforge_unpack_int6",
     )
 
@@ -51,9 +65,7 @@ class NativeCudaLibrary:
                 category = "native initialization failure"
             else:
                 category = "native initialization failure"
-            raise NativeCudaError(
-                f"{category}: {self.path}: {error}"
-            ) from error
+            raise NativeCudaError(f"{category}: {self.path}: {error}") from error
 
         missing = [
             symbol
@@ -72,13 +84,15 @@ class NativeCudaLibrary:
         self._library.potatoforge_cuda_last_error.restype = ctypes.c_char_p
 
         pointer = ctypes.c_void_p
-        self._library.potatoforge_unpack_int6.argtypes = [
-            pointer,
-            pointer,
-            ctypes.c_uint32,
-            pointer,
-        ]
-        self._library.potatoforge_unpack_int6.restype = ctypes.c_int32
+        for symbol in ("potatoforge_unpack_int5", "potatoforge_unpack_int6"):
+            function = getattr(self._library, symbol)
+            function.argtypes = [
+                pointer,
+                pointer,
+                ctypes.c_uint32,
+                pointer,
+            ]
+            function.restype = ctypes.c_int32
 
         actual_version = int(self._library.potatoforge_cuda_abi_version())
         if actual_version != ABI_VERSION:
@@ -108,6 +122,31 @@ class NativeCudaLibrary:
             category = "native CUDA launch failure"
         raise NativeCudaError(f"{category}: {detail} (status {status})")
 
+    def _unpack(
+        self,
+        format_spec: _PackedFormat,
+        packed_ptr: int,
+        output_ptr: int,
+        total_groups: int,
+        stream_ptr: int,
+    ) -> None:
+        status = getattr(self._library, format_spec.native_symbol)(
+            self._pointer(packed_ptr),
+            self._pointer(output_ptr),
+            ctypes.c_uint32(total_groups),
+            self._pointer(stream_ptr),
+        )
+        self._check_status(int(status))
+
+    def unpack_int5(
+        self,
+        packed_ptr: int,
+        output_ptr: int,
+        total_groups: int,
+        stream_ptr: int,
+    ) -> None:
+        self._unpack(_INT5_FORMAT, packed_ptr, output_ptr, total_groups, stream_ptr)
+
     def unpack_int6(
         self,
         packed_ptr: int,
@@ -115,13 +154,7 @@ class NativeCudaLibrary:
         total_groups: int,
         stream_ptr: int,
     ) -> None:
-        status = self._library.potatoforge_unpack_int6(
-            self._pointer(packed_ptr),
-            self._pointer(output_ptr),
-            ctypes.c_uint32(total_groups),
-            self._pointer(stream_ptr),
-        )
-        self._check_status(int(status))
+        self._unpack(_INT6_FORMAT, packed_ptr, output_ptr, total_groups, stream_ptr)
 
 
 def _stream_pointer(stream: Any) -> int:
@@ -187,7 +220,7 @@ def load_native_cuda_library(
         try:
             _NATIVE_LIBRARY = NativeCudaLibrary(candidate)
             _LOGGER.info(
-                "PotatoForge INT6 backend: native CUDA (ABI %d; DLL %s)",
+                "PotatoForge packed rowwise backend: native CUDA (ABI %d; DLL %s)",
                 ABI_VERSION,
                 candidate,
             )
@@ -207,27 +240,33 @@ def load_native_cuda_library(
     return None
 
 
-def _validate_packed(packed: torch.Tensor) -> tuple[int, int, int]:
+def _validate_packed(
+    packed: torch.Tensor,
+    format_spec: _PackedFormat = _INT6_FORMAT,
+) -> tuple[int, int, int]:
     if packed.device.type != "cuda":
-        raise ValueError("packed INT6 input must be a CUDA tensor")
+        raise ValueError(f"packed {format_spec.label} input must be a CUDA tensor")
     if packed.dtype != torch.uint8:
-        raise ValueError("packed INT6 input must use torch.uint8")
+        raise ValueError(f"packed {format_spec.label} input must use torch.uint8")
     if packed.ndim != 2:
-        raise ValueError("packed INT6 input must be rank 2")
+        raise ValueError(f"packed {format_spec.label} input must be rank 2")
     if not packed.is_contiguous():
-        raise ValueError("packed INT6 input must be contiguous")
+        raise ValueError(f"packed {format_spec.label} input must be contiguous")
 
     out_features, packed_width = (int(dimension) for dimension in packed.shape)
     if out_features <= 0:
-        raise ValueError("packed INT6 input must have rows")
+        raise ValueError(f"packed {format_spec.label} input must have rows")
     if packed_width <= 0:
-        raise ValueError("packed INT6 width must be positive")
-    if packed_width % 3 != 0:
-        raise ValueError("packed INT6 width must be divisible by 3")
+        raise ValueError(f"packed {format_spec.label} width must be positive")
+    if packed_width % format_spec.bytes_per_group != 0:
+        raise ValueError(
+            f"packed {format_spec.label} width must be divisible by "
+            f"{format_spec.bytes_per_group}"
+        )
 
-    groups_per_row = packed_width // 3
+    groups_per_row = packed_width // format_spec.bytes_per_group
     total_groups = out_features * groups_per_row
-    in_features = groups_per_row * 4
+    in_features = groups_per_row * format_spec.values_per_group
     if (
         out_features > UINT32_MAX
         or groups_per_row > UINT32_MAX
@@ -235,17 +274,16 @@ def _validate_packed(packed: torch.Tensor) -> tuple[int, int, int]:
         or in_features > INT64_MAX
         or out_features * in_features > INT64_MAX
     ):
-        raise ValueError("packed INT6 tensor dimensions exceed native limits")
+        raise ValueError(f"packed {format_spec.label} tensor dimensions exceed native limits")
     return out_features, in_features, total_groups
 
 
-def unpack_int6(
+def _unpack_packed(
     packed: torch.Tensor,
-    library: NativeCudaLibrary | None = None,
+    library: NativeCudaLibrary | None,
+    format_spec: _PackedFormat,
 ) -> torch.Tensor:
-    """Decode packed [N, 3K/4] uint8 storage into signed int8 [N, K]."""
-
-    out_features, in_features, total_groups = _validate_packed(packed)
+    out_features, in_features, total_groups = _validate_packed(packed, format_spec)
     library = library or load_native_cuda_library()
     if library is None:
         detail = native_cuda_load_error() or "native CUDA library is unavailable"
@@ -258,10 +296,36 @@ def unpack_int6(
     )
     with torch.cuda.device(packed.device):
         stream_ptr = _stream_pointer(torch.cuda.current_stream(packed.device))
-        library.unpack_int6(
-            packed.data_ptr(),
-            output.data_ptr(),
-            total_groups,
-            stream_ptr,
-        )
+        if format_spec is _INT5_FORMAT:
+            library.unpack_int5(
+                packed.data_ptr(),
+                output.data_ptr(),
+                total_groups,
+                stream_ptr,
+            )
+        else:
+            library.unpack_int6(
+                packed.data_ptr(),
+                output.data_ptr(),
+                total_groups,
+                stream_ptr,
+            )
     return output
+
+
+def unpack_int5(
+    packed: torch.Tensor,
+    library: NativeCudaLibrary | None = None,
+) -> torch.Tensor:
+    """Decode packed [N, 5K/8] uint8 storage into signed int8 [N, K]."""
+
+    return _unpack_packed(packed, library, _INT5_FORMAT)
+
+
+def unpack_int6(
+    packed: torch.Tensor,
+    library: NativeCudaLibrary | None = None,
+) -> torch.Tensor:
+    """Decode packed [N, 3K/4] uint8 storage into signed int8 [N, K]."""
+
+    return _unpack_packed(packed, library, _INT6_FORMAT)

@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-potatoforge-int6"
 version = "0.1.0"
-description = "ComfyUI loader extension for PotatoForge packed rowwise INT6 checkpoints."
+description = "ComfyUI loader extension for PotatoForge packed rowwise W5/W6 checkpoints."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

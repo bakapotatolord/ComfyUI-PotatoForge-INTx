@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from native import load_native_cuda_library, unpack_int6
+from native import load_native_cuda_library, unpack_int5, unpack_int6
 
 
 def _pack_codes(codes):
@@ -20,6 +20,28 @@ def _pack_codes(codes):
     return packed
 
 
+def _pack_w5_codes(codes):
+    if len(codes) % 8:
+        raise ValueError("code count must be a multiple of eight")
+    packed = bytearray()
+    for offset in range(0, len(codes), 8):
+        word = 0
+        for index, code in enumerate(codes[offset : offset + 8]):
+            if not -16 <= code <= 15:
+                raise ValueError("INT5 code out of range")
+            word |= (code & 0x1F) << (5 * index)
+        packed.extend(
+            (
+                word & 0xFF,
+                (word >> 8) & 0xFF,
+                (word >> 16) & 0xFF,
+                (word >> 24) & 0xFF,
+                (word >> 32) & 0xFF,
+            )
+        )
+    return packed
+
+
 def _reference_decode(packed_cpu, rows, groups_per_row):
     values = []
     flat = packed_cpu.tolist()
@@ -32,6 +54,20 @@ def _reference_decode(packed_cpu, rows, groups_per_row):
                 value = (word >> (6 * index)) & 0x3F
                 values.append(value if value < 32 else value - 64)
     return torch.tensor(values, dtype=torch.int8).reshape(rows, groups_per_row * 4)
+
+
+def _reference_decode_w5(packed_cpu, rows, groups_per_row):
+    values = []
+    flat = packed_cpu.tolist()
+    for row in range(rows):
+        row_start = row * groups_per_row * 5
+        for group in range(groups_per_row):
+            offset = row_start + group * 5
+            word = sum(flat[offset + index] << (8 * index) for index in range(5))
+            for index in range(8):
+                value = (word >> (5 * index)) & 0x1F
+                values.append(value if value < 16 else value - 32)
+    return torch.tensor(values, dtype=torch.int8).reshape(rows, groups_per_row * 8)
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
@@ -96,6 +132,43 @@ class TestNativeCuda(unittest.TestCase):
             packed = packed_cpu.to(self.device).reshape(1, -1).contiguous()
             packed = packed.clone()
             decoded = unpack_int6(packed, self.library)
+            consumed = decoded.to(torch.int16) + 1
+        stream.synchronize()
+        self.assertTrue(torch.equal((consumed - 1).cpu(), expected))
+
+    def test_w5_boundary_codes_cover_every_signed_pattern(self):
+        codes = list(range(-16, 16))
+        packed_cpu = torch.tensor(_pack_w5_codes(codes), dtype=torch.uint8)
+        packed = packed_cpu.to(self.device).reshape(1, -1).contiguous()
+        actual = unpack_int5(packed, self.library)
+        torch.cuda.synchronize(self.device)
+        expected = _reference_decode_w5(packed_cpu, 1, 4).to(self.device)
+        self.assertTrue(torch.equal(actual, expected))
+
+    def test_w5_random_matrix_matches_reference(self):
+        torch.manual_seed(5678)
+        rows = 5
+        groups_per_row = 7
+        codes = torch.randint(-16, 16, (rows, groups_per_row * 8), dtype=torch.int16)
+        packed_cpu = torch.tensor(
+            sum((list(_pack_w5_codes(row.tolist())) for row in codes), []),
+            dtype=torch.uint8,
+        )
+        packed = packed_cpu.to(self.device).reshape(rows, groups_per_row * 5).contiguous()
+        actual = unpack_int5(packed, self.library)
+        torch.cuda.synchronize(self.device)
+        expected = _reference_decode_w5(packed_cpu, rows, groups_per_row).to(self.device)
+        self.assertTrue(torch.equal(actual, expected))
+
+    def test_w5_non_default_current_stream_orders_native_work(self):
+        codes = [0, 1, -1, 15, -16, 7, -8, 3]
+        packed_cpu = torch.tensor(_pack_w5_codes(codes), dtype=torch.uint8)
+        expected = _reference_decode_w5(packed_cpu, 1, 1).to(torch.int16)
+        stream = torch.cuda.Stream(device=self.device)
+        with torch.cuda.stream(stream):
+            packed = packed_cpu.to(self.device).reshape(1, -1).contiguous()
+            packed = packed.clone()
+            decoded = unpack_int5(packed, self.library)
             consumed = decoded.to(torch.int16) + 1
         stream.synchronize()
         self.assertTrue(torch.equal((consumed - 1).cpu(), expected))

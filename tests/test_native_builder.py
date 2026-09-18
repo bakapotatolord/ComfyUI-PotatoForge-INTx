@@ -37,6 +37,13 @@ class TestNativeBuilder(unittest.TestCase):
         self.assertFalse(any("torch" in argument.lower() for argument in command))
         self.assertFalse(any("python" in argument.lower() for argument in command))
 
+    def test_manifest_uses_abi_two_and_both_unpack_exports(self):
+        self.assertEqual(self.builder.ABI_VERSION, 2)
+        self.assertEqual(
+            self.builder.NATIVE_EXPORTS,
+            ["potatoforge_unpack_int5", "potatoforge_unpack_int6"],
+        )
+
     def test_ptx_uses_one_base_forward_compatible_target(self):
         flags = self.builder._architecture_flags(["7.5", "12.0"], True)
         self.assertEqual(

@@ -19,38 +19,63 @@ import comfy.ops as comfy_ops
 
 from .layout import (
     CONVROT_GROUP_SIZE,
-    LAYOUT_NAME,
+    INT5_FORMAT_NAME,
+    INT5_LAYOUT_NAME,
+    INT6_FORMAT_NAME,
+    INT6_LAYOUT_NAME,
+    Int5RowwiseLayout,
     Int6RowwiseLayout,
+    validate_int5_rowwise_scale_values,
     validate_int6_rowwise_scale_values,
 )
 
 
-FORMAT_NAME = "int6_rowwise"
+FORMAT_NAME = INT6_FORMAT_NAME
+LAYOUT_NAME = INT6_LAYOUT_NAME
 _PATCH_FLAG = "_potatoforge_int6_patch"
 _LOGGER = logging.getLogger(__name__)
+_FORMAT_REGISTRATIONS: dict[str, dict[str, Any]] = {
+    INT5_FORMAT_NAME: {
+        "label": "INT5",
+        "layout_name": INT5_LAYOUT_NAME,
+        "layout_cls": Int5RowwiseLayout,
+        "validate_scale": validate_int5_rowwise_scale_values,
+    },
+    INT6_FORMAT_NAME: {
+        "label": "INT6",
+        "layout_name": INT6_LAYOUT_NAME,
+        "layout_cls": Int6RowwiseLayout,
+        "validate_scale": validate_int6_rowwise_scale_values,
+    },
+}
 
 
-def _convrot_params(layer_conf: dict[str, Any]) -> tuple[bool, int]:
+def _convrot_params(
+    layer_conf: dict[str, Any],
+    label: str,
+) -> tuple[bool, int]:
     convrot = layer_conf.get("convrot", False)
     if type(convrot) is not bool:
-        raise ValueError("INT6 ConvRot marker must use a boolean convrot field.")
+        raise ValueError(f"{label} ConvRot marker must use a boolean convrot field.")
     if not convrot:
         return False, CONVROT_GROUP_SIZE
 
     group_size = layer_conf.get("convrot_groupsize")
     if type(group_size) is not int or group_size != CONVROT_GROUP_SIZE:
         raise ValueError(
-            "INT6 ConvRot requires convrot_groupsize "
+            f"{label} ConvRot requires convrot_groupsize "
             f"{CONVROT_GROUP_SIZE}."
         )
     return True, group_size
 
 
-def _load_int6_rowwise_module(
+def _load_packed_rowwise_module(
     *,
+    format_name: str,
     layer_conf: dict[str, Any],
     **arguments: Any,
 ) -> None:
+    registration = _FORMAT_REGISTRATIONS[format_name]
     module: Any = arguments["module"]
     super_load: Callable[..., Any] = arguments["super_load"]
     state_dict: MutableMapping[str, Any] = arguments["state_dict"]
@@ -84,24 +109,30 @@ def _load_int6_rowwise_module(
         return value
 
     state_dict.pop(f"{prefix}comfy_quant", None)
-    module.quant_format = FORMAT_NAME
+    module.quant_format = format_name
     module._full_precision_mm_config = layer_conf.get(
         "full_precision_matrix_mult",
         False,
     )
     if not module._full_precision_mm:
         module._full_precision_mm = module._full_precision_mm_config
-    if FORMAT_NAME in module._disabled_formats:
+    if format_name in module._disabled_formats:
         module._full_precision_mm = True
 
     scale = pop_scale("weight_scale")
     if scale is None:
-        raise ValueError(f"Missing INT6 rowwise weight scale for layer {layer_name}")
+        raise ValueError(
+            f"Missing {registration['label']} rowwise weight scale for layer "
+            f"{layer_name}"
+        )
 
-    qconfig = QUANT_ALGOS[FORMAT_NAME]
+    qconfig = QUANT_ALGOS[format_name]
     module.layout_type = qconfig["comfy_tensor_layout"]
     layout_cls = get_layout_class(module.layout_type)
-    convrot, convrot_groupsize = _convrot_params(layer_conf)
+    convrot, convrot_groupsize = _convrot_params(
+        layer_conf,
+        registration["label"],
+    )
     params = layout_cls.Params(
         scale=scale,
         orig_dtype=compute_dtype,
@@ -109,7 +140,8 @@ def _load_int6_rowwise_module(
         convrot=convrot,
         convrot_groupsize=convrot_groupsize,
     )
-    validate_int6_rowwise_scale_values(params.scale)
+    registration["validate_scale"](params.scale)
+    layout_cls.validate_storage(weight, params)
     module.weight = torch.nn.Parameter(
         QuantizedTensor(
             weight.to(device=device, dtype=qconfig["storage_t"]),
@@ -164,10 +196,12 @@ def patch_loader() -> None:
             return original_loader(*args, **kwargs)
 
         layer_conf = json.loads(marker.numpy().tobytes())
-        if layer_conf.get("format") != FORMAT_NAME:
+        format_name = layer_conf.get("format")
+        if not isinstance(format_name, str) or format_name not in _FORMAT_REGISTRATIONS:
             return original_loader(*args, **kwargs)
 
-        _load_int6_rowwise_module(
+        _load_packed_rowwise_module(
+            format_name=format_name,
             layer_conf=layer_conf,
             **bound.arguments,
         )
@@ -176,13 +210,14 @@ def patch_loader() -> None:
     setattr(comfy_ops, _PATCH_FLAG, True)
 
 
-register_layout_class(LAYOUT_NAME, Int6RowwiseLayout)
-QUANT_ALGOS[FORMAT_NAME] = {
-    "storage_t": torch.uint8,
-    "parameters": {"weight_scale"},
-    "comfy_tensor_layout": LAYOUT_NAME,
-    "quantize_input": False,
-}
+for format_name, registration in _FORMAT_REGISTRATIONS.items():
+    register_layout_class(registration["layout_name"], registration["layout_cls"])
+    QUANT_ALGOS[format_name] = {
+        "storage_t": torch.uint8,
+        "parameters": {"weight_scale"},
+        "comfy_tensor_layout": registration["layout_name"],
+        "quantize_input": False,
+    }
 patch_loader()
 
 # This extension patches Comfy's existing loader; it adds no workflow node.
