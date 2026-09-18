@@ -1,6 +1,6 @@
-# ComfyUI-PotatoForge-INT6
+# ComfyUI-PotatoForge-INTx
 
-ComfyUI-PotatoForge-INT6 loads PotatoForge's packed rowwise W5 and W6
+ComfyUI-PotatoForge-INTx loads PotatoForge's packed rowwise W5 and W6
 checkpoint formats (`int5_rowwise` and `int6_rowwise`) in ComfyUI. It is a
 loader extension, not a workflow node: install it, restart ComfyUI, then load
 the checkpoint as usual.
@@ -14,7 +14,7 @@ quantize or convert models. Create compatible checkpoints with
 Run this from ComfyUI's `custom_nodes` directory to clone it:
 
 ```powershell
-git clone https://github.com/bakapotatolord/ComfyUI-PotatoForge-INT6.git
+git clone https://github.com/bakapotatolord/ComfyUI-PotatoForge-INTx.git
 ```
 
 Restart ComfyUI afterwards. There is no node to add to a workflow and no

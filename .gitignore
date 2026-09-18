@@ -12,3 +12,4 @@ dist/
 /native_cuda/*.so
 /native_cuda/*.dylib
 /.validation/
+/docs/
