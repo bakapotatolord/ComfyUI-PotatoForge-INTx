@@ -7,7 +7,7 @@
 
 namespace {
 
-constexpr std::uint32_t ABI_VERSION = 2;
+constexpr std::uint32_t ABI_VERSION = 3;
 constexpr int THREADS_PER_BLOCK = 256;
 thread_local char last_error[256] = "success";
 
@@ -35,6 +35,77 @@ __device__ __forceinline__ std::int32_t sign_extend(
 ) {
     constexpr std::uint32_t sign_bit = 1u << (Bits - 1);
     return static_cast<std::int32_t>((value ^ sign_bit) - sign_bit);
+}
+
+template <bool AlignedOutput>
+__global__ void unpack_int7_kernel(
+    const std::uint8_t* __restrict__ packed,
+    std::int8_t* __restrict__ output,
+    std::uint32_t total_groups
+) {
+    const std::uint32_t group_index =
+        blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (group_index >= total_groups) {
+        return;
+    }
+
+    const std::size_t input_offset = static_cast<std::size_t>(group_index) * 7u;
+    const std::uint8_t* bytes = packed + input_offset;
+    const std::uint64_t word =
+        static_cast<std::uint64_t>(bytes[0]) |
+        (static_cast<std::uint64_t>(bytes[1]) << 8) |
+        (static_cast<std::uint64_t>(bytes[2]) << 16) |
+        (static_cast<std::uint64_t>(bytes[3]) << 24) |
+        (static_cast<std::uint64_t>(bytes[4]) << 32) |
+        (static_cast<std::uint64_t>(bytes[5]) << 40) |
+        (static_cast<std::uint64_t>(bytes[6]) << 48);
+
+    std::uint64_t output_word = 0;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>(word & 0x7Fu))
+    ));
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 7) & 0x7Fu))
+    )) << 8;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 14) & 0x7Fu))
+    )) << 16;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 21) & 0x7Fu))
+    )) << 24;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 28) & 0x7Fu))
+    )) << 32;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 35) & 0x7Fu))
+    )) << 40;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 42) & 0x7Fu))
+    )) << 48;
+    output_word |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(
+        sign_extend<7>(static_cast<std::uint32_t>((word >> 49) & 0x7Fu))
+    )) << 56;
+
+    if constexpr (AlignedOutput) {
+        const std::size_t output_word_index =
+            static_cast<std::size_t>(group_index) * 2u;
+        auto* output_words = reinterpret_cast<std::uint32_t*>(output);
+        output_words[output_word_index] = static_cast<std::uint32_t>(output_word);
+        output_words[output_word_index + 1] =
+            static_cast<std::uint32_t>(output_word >> 32);
+    } else {
+        const std::size_t output_offset =
+            static_cast<std::size_t>(group_index) * 8u;
+        output[output_offset + 0] = static_cast<std::int8_t>(output_word);
+        output[output_offset + 1] = static_cast<std::int8_t>(output_word >> 8);
+        output[output_offset + 2] = static_cast<std::int8_t>(output_word >> 16);
+        output[output_offset + 3] = static_cast<std::int8_t>(output_word >> 24);
+        output[output_offset + 4] = static_cast<std::int8_t>(output_word >> 32);
+        output[output_offset + 5] = static_cast<std::int8_t>(output_word >> 40);
+        output[output_offset + 6] = static_cast<std::int8_t>(output_word >> 48);
+        output[output_offset + 7] = static_cast<std::int8_t>(output_word >> 56);
+    }
 }
 
 template <bool AlignedOutput>
@@ -190,6 +261,42 @@ int32_t POTATOFORGE_CUDA_CALL potatoforge_unpack_int6(
         >>>(packed, output, total_groups);
     } else {
         unpack_int6_kernel<false><<<
+            blocks,
+            THREADS_PER_BLOCK,
+            0,
+            cuda_stream
+        >>>(packed, output, total_groups);
+    }
+
+    return cuda_status(cudaGetLastError());
+}
+
+int32_t POTATOFORGE_CUDA_CALL potatoforge_unpack_int7(
+    const uint8_t* packed,
+    int8_t* output,
+    uint32_t total_groups,
+    potatoforge_cuda_stream_t stream
+) {
+    if (packed == nullptr || output == nullptr || total_groups == 0) {
+        return invalid_argument(
+            "packed, output, and total_groups must be non-zero"
+        );
+    }
+
+    const std::uint64_t block_count =
+        (static_cast<std::uint64_t>(total_groups) + THREADS_PER_BLOCK - 1) /
+        THREADS_PER_BLOCK;
+    const auto blocks = static_cast<unsigned int>(block_count);
+    const auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
+    if ((reinterpret_cast<std::uintptr_t>(output) & 0x3u) == 0) {
+        unpack_int7_kernel<true><<<
+            blocks,
+            THREADS_PER_BLOCK,
+            0,
+            cuda_stream
+        >>>(packed, output, total_groups);
+    } else {
+        unpack_int7_kernel<false><<<
             blocks,
             THREADS_PER_BLOCK,
             0,

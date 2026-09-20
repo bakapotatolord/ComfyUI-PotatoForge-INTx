@@ -21,19 +21,24 @@ from .native import (
     native_cuda_load_error,
     unpack_int5 as unpack_int5_native,
     unpack_int6 as unpack_int6_native,
+    unpack_int7 as unpack_int7_native,
 )
 
 
 INT5_FORMAT_NAME = "int5_rowwise"
 INT6_FORMAT_NAME = "int6_rowwise"
+INT7_FORMAT_NAME = "int7_rowwise"
 INT5_LAYOUT_NAME = "Int5RowwiseLayout"
 INT6_LAYOUT_NAME = "Int6RowwiseLayout"
+INT7_LAYOUT_NAME = "Int7RowwiseLayout"
 LAYOUT_NAME = INT6_LAYOUT_NAME
 PACKING_VERSION = 1
 INT5_VALUES_PER_GROUP = 8
 INT5_BYTES_PER_GROUP = 5
 VALUES_PER_GROUP = 4
 BYTES_PER_GROUP = 3
+INT7_VALUES_PER_GROUP = 8
+INT7_BYTES_PER_GROUP = 7
 CONVROT_GROUP_SIZE = 256
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,19 +69,30 @@ _INT6_SPEC = _PackedRowwiseSpec(
     0x3F,
     0x20,
 )
+_INT7_SPEC = _PackedRowwiseSpec(
+    INT7_FORMAT_NAME,
+    "INT7",
+    INT7_VALUES_PER_GROUP,
+    INT7_BYTES_PER_GROUP,
+    0x7F,
+    0x40,
+)
 _NATIVE_UNPACKERS = {
     INT5_FORMAT_NAME: unpack_int5_native,
     INT6_FORMAT_NAME: unpack_int6_native,
+    INT7_FORMAT_NAME: unpack_int7_native,
 }
 
 _NATIVE_CUDA_UNPACK_OPS: dict[str, Any | None] = {
     INT5_FORMAT_NAME: None,
     INT6_FORMAT_NAME: None,
+    INT7_FORMAT_NAME: None,
 }
 _NATIVE_CUDA_UNPACK_LIBRARY: Any | None = None
 _NATIVE_CUDA_UNPACK_UNAVAILABLE = {
     INT5_FORMAT_NAME: False,
     INT6_FORMAT_NAME: False,
+    INT7_FORMAT_NAME: False,
 }
 _REFERENCE_BACKEND_LOGGED = False
 _PACKED_ROWWISE_KITCHEN_FAILED_SHAPES: set[tuple[int, int, int, bool]] = set()
@@ -183,6 +199,10 @@ def validate_int5_rowwise_scale_values(scale: torch.Tensor) -> None:
 
 def validate_int6_rowwise_scale_values(scale: torch.Tensor) -> None:
     _validate_rowwise_scale_values(scale, "INT6")
+
+
+def validate_int7_rowwise_scale_values(scale: torch.Tensor) -> None:
+    _validate_rowwise_scale_values(scale, "INT7")
 
 
 def _physical_shape(params: _PackedRowwiseParams) -> tuple[int, int]:
@@ -294,6 +314,48 @@ def _unpack_w5_codes(
     ).to(torch.int8)
 
 
+def _unpack_w7_codes(
+    qdata: torch.Tensor,
+    out_features: int,
+    in_features: int,
+) -> torch.Tensor:
+    """Expand packed signed W7 values into an INT8 matrix on the same device."""
+
+    group_count = in_features // INT7_VALUES_PER_GROUP
+    packed_bytes = qdata.to(torch.int64).reshape(
+        out_features,
+        group_count,
+        INT7_BYTES_PER_GROUP,
+    )
+    packed_word = (
+        packed_bytes[:, :, 0]
+        | (packed_bytes[:, :, 1] << 8)
+        | (packed_bytes[:, :, 2] << 16)
+        | (packed_bytes[:, :, 3] << 24)
+        | (packed_bytes[:, :, 4] << 32)
+        | (packed_bytes[:, :, 5] << 40)
+        | (packed_bytes[:, :, 6] << 48)
+    )
+    unsigned_codes = torch.stack(
+        (
+            packed_word & _INT7_SPEC.code_mask,
+            (packed_word >> 7) & _INT7_SPEC.code_mask,
+            (packed_word >> 14) & _INT7_SPEC.code_mask,
+            (packed_word >> 21) & _INT7_SPEC.code_mask,
+            (packed_word >> 28) & _INT7_SPEC.code_mask,
+            (packed_word >> 35) & _INT7_SPEC.code_mask,
+            (packed_word >> 42) & _INT7_SPEC.code_mask,
+            (packed_word >> 49) & _INT7_SPEC.code_mask,
+        ),
+        dim=-1,
+    ).reshape(out_features, in_features)
+    return torch.where(
+        unsigned_codes < _INT7_SPEC.sign_bit,
+        unsigned_codes,
+        unsigned_codes - (_INT7_SPEC.sign_bit * 2),
+    ).to(torch.int8)
+
+
 def _unpack_codes(
     qdata: torch.Tensor,
     out_features: int,
@@ -304,6 +366,8 @@ def _unpack_codes(
         return _unpack_w5_codes(qdata, out_features, in_features)
     if spec is _INT6_SPEC:
         return _unpack_w6_codes(qdata, out_features, in_features)
+    if spec is _INT7_SPEC:
+        return _unpack_w7_codes(qdata, out_features, in_features)
     raise AssertionError(f"unsupported packed rowwise format: {spec.format_name}")
 
 
@@ -352,7 +416,7 @@ def _try_packed_rowwise_kitchen_linear(
     in_features: int,
     spec: _PackedRowwiseSpec,
 ) -> torch.Tensor | None:
-    """Run packed W5/W6 through unpacking and Kitchen's INT8 linear op."""
+    """Run packed rowwise formats through unpacking and Kitchen INT8 linear."""
 
     if (
         input_tensor.ndim < 1
@@ -489,8 +553,13 @@ class _Int6RowwiseParams(_PackedRowwiseParams):
     _spec: ClassVar[_PackedRowwiseSpec] = _INT6_SPEC
 
 
+@dataclass(frozen=True)
+class _Int7RowwiseParams(_PackedRowwiseParams):
+    _spec: ClassVar[_PackedRowwiseSpec] = _INT7_SPEC
+
+
 class _PackedRowwiseLayout(QuantizedLayout):
-    """Shared execution mechanics for the two fixed packed rowwise formats."""
+    """Shared execution mechanics for the fixed packed rowwise formats."""
 
     QUANTIZES_INPUT = False
     _SPEC: ClassVar[_PackedRowwiseSpec]
@@ -566,6 +635,13 @@ class Int6RowwiseLayout(_PackedRowwiseLayout):
     Params = _Int6RowwiseParams
 
 
+class Int7RowwiseLayout(_PackedRowwiseLayout):
+    """Packed rowwise W7 with CUDA-unpack Kitchen INT8 execution."""
+
+    _SPEC = _INT7_SPEC
+    Params = _Int7RowwiseParams
+
+
 def _handle_packed_rowwise_linear(
     layout_cls: type[_PackedRowwiseLayout],
     args: tuple[Any, ...],
@@ -611,3 +687,12 @@ def _handle_int6_rowwise_linear(
     kwargs: dict[str, Any],
 ) -> torch.Tensor:
     return _handle_packed_rowwise_linear(Int6RowwiseLayout, args, kwargs)
+
+
+@register_layout_op(torch.ops.aten.linear.default, Int7RowwiseLayout)
+def _handle_int7_rowwise_linear(
+    _qt: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> torch.Tensor:
+    return _handle_packed_rowwise_linear(Int7RowwiseLayout, args, kwargs)

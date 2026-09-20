@@ -23,10 +23,14 @@ from .layout import (
     INT5_LAYOUT_NAME,
     INT6_FORMAT_NAME,
     INT6_LAYOUT_NAME,
+    INT7_FORMAT_NAME,
+    INT7_LAYOUT_NAME,
     Int5RowwiseLayout,
     Int6RowwiseLayout,
+    Int7RowwiseLayout,
     validate_int5_rowwise_scale_values,
     validate_int6_rowwise_scale_values,
+    validate_int7_rowwise_scale_values,
 )
 
 
@@ -46,6 +50,12 @@ _FORMAT_REGISTRATIONS: dict[str, dict[str, Any]] = {
         "layout_name": INT6_LAYOUT_NAME,
         "layout_cls": Int6RowwiseLayout,
         "validate_scale": validate_int6_rowwise_scale_values,
+    },
+    INT7_FORMAT_NAME: {
+        "label": "INT7",
+        "layout_name": INT7_LAYOUT_NAME,
+        "layout_cls": Int7RowwiseLayout,
+        "validate_scale": validate_int7_rowwise_scale_values,
     },
 }
 

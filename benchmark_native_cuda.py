@@ -14,6 +14,7 @@ from native import (
     load_native_cuda_library,
     unpack_int5,
     unpack_int6,
+    unpack_int7,
 )
 
 
@@ -40,6 +41,12 @@ _FORMAT_CONFIGS = {
         "values_per_group": 4,
         "bytes_per_group": 3,
         "unpack": unpack_int6,
+    },
+    "int7": {
+        "label": "INT7",
+        "values_per_group": 8,
+        "bytes_per_group": 7,
+        "unpack": unpack_int7,
     },
 }
 
@@ -86,6 +93,31 @@ def _reference_decode(packed: torch.Tensor, format_name: str) -> torch.Tensor:
             dim=-1,
         ).reshape(rows, groups * 8)
         return torch.where(unsigned < 16, unsigned, unsigned - 32).to(torch.int8)
+
+    if format_name == "int7":
+        word = (
+            values[:, :, 0]
+            | (values[:, :, 1] << 8)
+            | (values[:, :, 2] << 16)
+            | (values[:, :, 3] << 24)
+            | (values[:, :, 4] << 32)
+            | (values[:, :, 5] << 40)
+            | (values[:, :, 6] << 48)
+        )
+        unsigned = torch.stack(
+            (
+                word & 0x7F,
+                (word >> 7) & 0x7F,
+                (word >> 14) & 0x7F,
+                (word >> 21) & 0x7F,
+                (word >> 28) & 0x7F,
+                (word >> 35) & 0x7F,
+                (word >> 42) & 0x7F,
+                (word >> 49) & 0x7F,
+            ),
+            dim=-1,
+        ).reshape(rows, groups * 8)
+        return torch.where(unsigned < 64, unsigned, unsigned - 128).to(torch.int8)
 
     word = values[:, :, 0] | (values[:, :, 1] << 8) | (values[:, :, 2] << 16)
     unsigned = torch.stack(

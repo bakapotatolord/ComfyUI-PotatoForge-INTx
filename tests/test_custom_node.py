@@ -60,6 +60,20 @@ def _pack_w5(codes: list[int]) -> list[int]:
     return list(packed)
 
 
+def _pack_w7(codes: list[int]) -> list[int]:
+    if len(codes) % 8:
+        raise ValueError("code count must be a multiple of eight")
+    packed = bytearray()
+    for offset in range(0, len(codes), 8):
+        word = 0
+        for index, code in enumerate(codes[offset : offset + 8]):
+            if not -64 <= code <= 63:
+                raise ValueError("INT7 code out of range")
+            word |= (code & 0x7F) << (7 * index)
+        packed.extend((word >> (8 * index)) & 0xFF for index in range(7))
+    return list(packed)
+
+
 class TestInt6CustomNode(unittest.TestCase):
     def _load_node(self):
         layouts = {}
@@ -195,11 +209,13 @@ class TestInt6CustomNode(unittest.TestCase):
                     "_NATIVE_CUDA_UNPACK_OPS": {
                         "int5_rowwise": None,
                         "int6_rowwise": None,
+                        "int7_rowwise": None,
                     },
                     "_NATIVE_CUDA_UNPACK_LIBRARY": None,
                     "_NATIVE_CUDA_UNPACK_UNAVAILABLE": {
                         "int5_rowwise": False,
                         "int6_rowwise": False,
+                        "int7_rowwise": False,
                     },
                     "_REFERENCE_BACKEND_LOGGED": False,
                     "load_native_cuda_library": load_native,
@@ -208,6 +224,9 @@ class TestInt6CustomNode(unittest.TestCase):
         ):
             self.assertIsNone(
                 layout_globals["_load_w6a8_cuda_unpack_op"]()
+            )
+            self.assertIsNone(
+                layout_globals["_load_packed_cuda_unpack_op"]("int7_rowwise")
             )
         load_native.assert_not_called()
 
@@ -224,11 +243,13 @@ class TestInt6CustomNode(unittest.TestCase):
                     "_NATIVE_CUDA_UNPACK_OPS": {
                         "int5_rowwise": None,
                         "int6_rowwise": None,
+                        "int7_rowwise": None,
                     },
                     "_NATIVE_CUDA_UNPACK_LIBRARY": None,
                     "_NATIVE_CUDA_UNPACK_UNAVAILABLE": {
                         "int5_rowwise": False,
                         "int6_rowwise": False,
+                        "int7_rowwise": False,
                     },
                     "_REFERENCE_BACKEND_LOGGED": False,
                     "load_native_cuda_library": load_native,
@@ -262,11 +283,13 @@ class TestInt6CustomNode(unittest.TestCase):
                     "_NATIVE_CUDA_UNPACK_OPS": {
                         "int5_rowwise": None,
                         "int6_rowwise": None,
+                        "int7_rowwise": None,
                     },
                     "_NATIVE_CUDA_UNPACK_LIBRARY": None,
                     "_NATIVE_CUDA_UNPACK_UNAVAILABLE": {
                         "int5_rowwise": False,
                         "int6_rowwise": False,
+                        "int7_rowwise": False,
                     },
                     "load_native_cuda_library": load_native,
                 },
@@ -290,11 +313,13 @@ class TestInt6CustomNode(unittest.TestCase):
                     "_NATIVE_CUDA_UNPACK_OPS": {
                         "int5_rowwise": None,
                         "int6_rowwise": None,
+                        "int7_rowwise": None,
                     },
                     "_NATIVE_CUDA_UNPACK_LIBRARY": None,
                     "_NATIVE_CUDA_UNPACK_UNAVAILABLE": {
                         "int5_rowwise": False,
                         "int6_rowwise": False,
+                        "int7_rowwise": False,
                     },
                     "load_native_cuda_library": load_native,
                     "native_cuda_load_error": Mock(return_value="DLL not found"),
@@ -306,11 +331,15 @@ class TestInt6CustomNode(unittest.TestCase):
                 layout_globals["NativeCudaError"], "DLL not found"
             ):
                 layout_globals["_load_w6a8_cuda_unpack_op"]()
-        load_native.assert_called_once_with()
+            with self.assertRaisesRegex(
+                layout_globals["NativeCudaError"], "DLL not found"
+            ):
+                layout_globals["_load_packed_cuda_unpack_op"]("int7_rowwise")
+        self.assertEqual(load_native.call_count, 2)
 
     def test_native_unpack_failure_is_scoped_to_one_format(self):
         _, layout_globals, *_ = self._load_node()
-        failed_w5 = Mock(side_effect=RuntimeError("W5 decoder failed"))
+        failed_w7 = Mock(side_effect=RuntimeError("W7 decoder failed"))
         working_w6 = Mock(return_value="decoded-w6")
         with (
             patch.dict(os.environ, {"POTATOFORGE_INT6_BACKEND": "auto"}),
@@ -318,22 +347,26 @@ class TestInt6CustomNode(unittest.TestCase):
                 layout_globals,
                 {
                     "_NATIVE_CUDA_UNPACK_OPS": {
-                        "int5_rowwise": failed_w5,
+                        "int5_rowwise": layout_globals["_NATIVE_CUDA_UNPACK_OPS"][
+                            "int5_rowwise"
+                        ],
                         "int6_rowwise": working_w6,
+                        "int7_rowwise": failed_w7,
                     },
                     "_NATIVE_CUDA_UNPACK_UNAVAILABLE": {
                         "int5_rowwise": False,
                         "int6_rowwise": False,
+                        "int7_rowwise": False,
                     },
                     "_NATIVE_CUDA_UNPACK_LIBRARY": object(),
                 },
             ),
         ):
-            decoded_w5 = layout_globals["_decode_for_execution"](
-                torch.zeros((1, 5), dtype=torch.uint8),
+            decoded_w7 = layout_globals["_decode_for_execution"](
+                torch.zeros((1, 7), dtype=torch.uint8),
                 1,
                 8,
-                layout_globals["_INT5_SPEC"],
+                layout_globals["_INT7_SPEC"],
                 "auto",
             )
             decoded_w6 = layout_globals["_decode_for_execution"](
@@ -343,16 +376,15 @@ class TestInt6CustomNode(unittest.TestCase):
                 layout_globals["_INT6_SPEC"],
                 "auto",
             )
-
-        self.assertEqual(decoded_w5.shape, (1, 8))
-        self.assertEqual(decoded_w6, "decoded-w6")
-        self.assertTrue(
-            layout_globals["_NATIVE_CUDA_UNPACK_UNAVAILABLE"]["int5_rowwise"]
-        )
-        self.assertFalse(
-            layout_globals["_NATIVE_CUDA_UNPACK_UNAVAILABLE"]["int6_rowwise"]
-        )
-        working_w6.assert_called_once()
+            self.assertEqual(decoded_w7.shape, (1, 8))
+            self.assertEqual(decoded_w6, "decoded-w6")
+            self.assertTrue(
+                layout_globals["_NATIVE_CUDA_UNPACK_UNAVAILABLE"]["int7_rowwise"]
+            )
+            self.assertFalse(
+                layout_globals["_NATIVE_CUDA_UNPACK_UNAVAILABLE"]["int6_rowwise"]
+            )
+            working_w6.assert_called_once()
 
     def test_invalid_backend_mode_is_explicit(self):
         _, layout_globals, *_ = self._load_node()
@@ -453,6 +485,193 @@ class TestInt6CustomNode(unittest.TestCase):
                 orig_shape=(2, 8),
                 convrot=True,
             )
+
+    def test_int7_loader_and_torch_dequantization(self):
+        node, _, ops, quant_ops, layouts, handlers, _ = self._load_node()
+
+        self.assertIs(layouts[node.INT7_LAYOUT_NAME], node.Int7RowwiseLayout)
+        self.assertEqual(
+            quant_ops.QUANT_ALGOS["int7_rowwise"],
+            {
+                "storage_t": torch.uint8,
+                "parameters": {"weight_scale"},
+                "comfy_tensor_layout": node.INT7_LAYOUT_NAME,
+                "quantize_input": False,
+            },
+        )
+
+        codes = [
+            (-64, -63, -1, 0, 1, 62, 63, 7, 17, -18, 23, -24, 31, -32, 5, -6),
+            (63, -64, 12, -23, 31, -32, 5, -6, -11, 14, -27, 28, 2, -3, 41, -42),
+        ]
+        module = type(
+            "Module",
+            (),
+            {
+                "factory_kwargs": {"device": torch.device("cpu"), "dtype": torch.float32},
+                "_disabled_formats": set(),
+                "_full_precision_mm": False,
+                "_orig_shape": (2, 16),
+                "register_parameter": lambda self, name, value: setattr(self, name, value),
+            },
+        )()
+        state_dict = {
+            "layer.weight": torch.tensor(
+                [_pack_w7(list(row)) for row in codes],
+                dtype=torch.uint8,
+            ),
+            "layer.weight_scale": torch.tensor([[2.0], [0.5]], dtype=torch.float32),
+            "layer.comfy_quant": torch.tensor(
+                list(json.dumps({"format": "int7_rowwise"}).encode()),
+                dtype=torch.uint8,
+            ),
+        }
+        missing_keys = ["layer.weight", "layer.weight_scale"]
+
+        with patch.object(torch.nn, "Parameter", side_effect=lambda value, **_: value):
+            ops._load_quantized_module(
+                module,
+                lambda *args: None,
+                state_dict,
+                "layer.",
+                {},
+                True,
+                missing_keys,
+                [],
+                [],
+            )
+
+        self.assertEqual(state_dict, {})
+        self.assertEqual(missing_keys, [])
+        self.assertEqual(module.quant_format, "int7_rowwise")
+        self.assertEqual(module.layout_type, node.INT7_LAYOUT_NAME)
+        expected_weight = torch.tensor(codes, dtype=torch.float32) * torch.tensor(
+            [[2.0], [0.5]]
+        )
+        self.assertTrue(torch.equal(module.weight.dequantize(), expected_weight))
+
+        handler = handlers[(torch.ops.aten.linear.default, node.Int7RowwiseLayout)]
+        input_tensor = torch.arange(16, dtype=torch.float32).reshape(1, 16)
+        bias = torch.tensor([0.25, -0.5])
+        actual = handler(None, (input_tensor, module.weight, bias), {})
+        expected = torch.nn.functional.linear(input_tensor, expected_weight, bias)
+        self.assertTrue(torch.equal(actual, expected))
+
+    def test_int7_rejects_storage_scale_shape_and_convrot_errors(self):
+        node, _, _, _, _, _, _ = self._load_node()
+        params = node.Int7RowwiseLayout.Params(
+            scale=torch.ones((1, 1), dtype=torch.float32),
+            orig_dtype=torch.float32,
+            orig_shape=(1, 8),
+        )
+        with self.assertRaisesRegex(ValueError, "packed storage shape"):
+            node.Int7RowwiseLayout.validate_storage(
+                torch.zeros((1, 6), dtype=torch.uint8),
+                params,
+            )
+        with self.assertRaisesRegex(ValueError, "rank-2 uint8"):
+            node.Int7RowwiseLayout.validate_storage(
+                torch.zeros((1, 7), dtype=torch.int8),
+                params,
+            )
+        with self.assertRaisesRegex(ValueError, "divisible by 8"):
+            node.Int7RowwiseLayout.validate_storage(
+                torch.zeros((1, 7), dtype=torch.uint8),
+                node.Int7RowwiseLayout.Params(
+                    scale=torch.ones((1, 1), dtype=torch.float32),
+                    orig_dtype=torch.float32,
+                    orig_shape=(1, 10),
+                ),
+            )
+        with self.assertRaisesRegex(ValueError, "float32"):
+            node.Int7RowwiseLayout.Params(
+                scale=torch.ones((1, 1), dtype=torch.float16),
+                orig_dtype=torch.float32,
+                orig_shape=(1, 8),
+            )
+        with self.assertRaisesRegex(ValueError, "shape"):
+            node.Int7RowwiseLayout.Params(
+                scale=torch.ones((2, 1), dtype=torch.float32),
+                orig_dtype=torch.float32,
+                orig_shape=(1, 8),
+            )
+        with self.assertRaisesRegex(ValueError, "finite and positive"):
+            node.validate_int7_rowwise_scale_values(
+                torch.tensor([[float("nan")]], dtype=torch.float32)
+            )
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            node._convrot_params({"convrot": 1}, "INT7")
+        with self.assertRaisesRegex(ValueError, "convrot_groupsize"):
+            node._convrot_params({"convrot": True}, "INT7")
+        with self.assertRaisesRegex(ValueError, "divisible by 256"):
+            node.Int7RowwiseLayout.Params(
+                scale=torch.ones((1, 1), dtype=torch.float32),
+                orig_dtype=torch.float32,
+                orig_shape=(1, 128),
+                convrot=True,
+            )
+
+    def test_int7_convrot_dequantization_and_linear_fallback(self):
+        node, _, ops, _, _, handlers, _ = self._load_node()
+
+        class Module:
+            factory_kwargs = {"device": torch.device("cpu"), "dtype": torch.float32}
+            _disabled_formats = set()
+            _full_precision_mm = False
+            _orig_shape = (1, 256)
+
+            def register_parameter(self, name, value):
+                setattr(self, name, value)
+
+        module = Module()
+        codes = [0] * 256
+        codes[0] = 63
+        state_dict = {
+            "layer.weight": torch.tensor([_pack_w7(codes)], dtype=torch.uint8),
+            "layer.weight_scale": torch.ones((1, 1), dtype=torch.float32),
+            "layer.comfy_quant": torch.tensor(
+                list(
+                    json.dumps(
+                        {
+                            "format": "int7_rowwise",
+                            "convrot": True,
+                            "convrot_groupsize": 256,
+                        }
+                    ).encode()
+                ),
+                dtype=torch.uint8,
+            ),
+        }
+        missing_keys = ["layer.weight", "layer.weight_scale"]
+
+        with patch.object(torch.nn, "Parameter", side_effect=lambda value, **_: value):
+            ops._load_quantized_module(
+                module,
+                lambda *args: None,
+                state_dict,
+                "layer.",
+                {},
+                True,
+                missing_keys,
+                [],
+                [],
+            )
+
+        rotated_weight = torch.zeros((1, 256))
+        rotated_weight[:, 0] = 63.0
+        expected_weight = _apply_hadamard_reference(
+            rotated_weight,
+            group_size=256,
+            output_dtype=torch.float32,
+        )
+        self.assertTrue(torch.allclose(module.weight.dequantize(), expected_weight))
+        handler = handlers[(torch.ops.aten.linear.default, node.Int7RowwiseLayout)]
+        actual = handler(None, (torch.zeros((1, 256)), module.weight, None), {})
+        expected = torch.nn.functional.linear(
+            torch.zeros((1, 256)),
+            expected_weight,
+        )
+        self.assertTrue(torch.equal(actual, expected))
 
     def test_registers_loader_and_linear_fallback(self):
         node, _, ops, quant_ops, layouts, handlers, original_calls = self._load_node()

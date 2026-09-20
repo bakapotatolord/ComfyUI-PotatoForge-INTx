@@ -45,6 +45,14 @@ potatoforge_unpack_int6(
     potatoforge_cuda_stream_t stream
 );
 
+POTATOFORGE_CUDA_API int32_t POTATOFORGE_CUDA_CALL
+potatoforge_unpack_int7(
+    const uint8_t* packed,
+    int8_t* output,
+    uint32_t total_groups,
+    potatoforge_cuda_stream_t stream
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -4,6 +4,7 @@ import types
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+import sys
 from unittest.mock import patch
 
 import torch
@@ -21,6 +22,7 @@ def _load_native_module():
     assert module_spec is not None
     module = importlib.util.module_from_spec(module_spec)
     assert module_spec.loader is not None
+    sys.modules[module_spec.name] = module
     module_spec.loader.exec_module(module)
     return module
 
@@ -64,6 +66,9 @@ class FakeNativeLibrary:
 
     def unpack_int5(self, packed_ptr, output_ptr, total_groups, stream_ptr):
         self.calls.append(("int5", packed_ptr, output_ptr, total_groups, stream_ptr))
+
+    def unpack_int7(self, packed_ptr, output_ptr, total_groups, stream_ptr):
+        self.calls.append(("int7", packed_ptr, output_ptr, total_groups, stream_ptr))
 
 
 class TestNativeWrapper(unittest.TestCase):
@@ -142,6 +147,44 @@ class TestNativeWrapper(unittest.TestCase):
                     self.native.unpack_int5(tensor, library)
         self.assertEqual(library.calls, [])
 
+    def test_int7_uses_seven_byte_groups_and_eight_output_values(self):
+        packed = FakeTensor(shape=(2, 14), pointer=411)
+        output = FakeTensor(shape=(2, 16), dtype=torch.int8, pointer=422)
+        library = FakeNativeLibrary()
+        with (
+            patch.object(self.native.torch, "empty", return_value=output),
+            patch.object(
+                self.native.torch.cuda,
+                "current_stream",
+                return_value=types.SimpleNamespace(cuda_stream=999),
+            ),
+            patch.object(
+                self.native.torch.cuda,
+                "device",
+                return_value=nullcontext(),
+            ),
+        ):
+            self.assertIs(self.native.unpack_int7(packed, library), output)
+        self.assertEqual(library.calls, [("int7", 411, 422, 4, 999)])
+
+    def test_int7_validates_packed_width_and_native_limits(self):
+        library = FakeNativeLibrary()
+        cases = (
+            (FakeTensor(device="cpu", shape=(1, 7)), "CUDA tensor"),
+            (FakeTensor(dtype=torch.int8, shape=(1, 7)), "torch.uint8"),
+            (FakeTensor(shape=(1, 7, 1)), "rank 2"),
+            (FakeTensor(shape=(1, 14), contiguous=False), "contiguous"),
+            (FakeTensor(shape=(0, 7)), "rows"),
+            (FakeTensor(shape=(1, 0)), "positive"),
+            (FakeTensor(shape=(1, 8)), "divisible by 7"),
+            (FakeTensor(shape=(self.native.UINT32_MAX, 14)), "native limits"),
+        )
+        for tensor, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.native.unpack_int7(tensor, library)
+        self.assertEqual(library.calls, [])
+
     def test_no_record_stream_or_synchronization_is_added(self):
         packed = FakeTensor()
         output = FakeTensor(dtype=torch.int8, pointer=202)
@@ -162,6 +205,7 @@ class TestNativeWrapper(unittest.TestCase):
             patch.object(self.native.torch.cuda, "synchronize") as synchronize,
         ):
             self.native.unpack_int6(packed, library)
+            self.native.unpack_int7(FakeTensor(shape=(1, 7)), library)
         record_stream.assert_not_called()
         synchronize.assert_not_called()
 
@@ -180,12 +224,13 @@ class TestNativeAbi(unittest.TestCase):
     def setUp(self):
         self.native = _load_native_module()
 
-    def _fake_library(self, version=2):
+    def _fake_library(self, version=3):
         return types.SimpleNamespace(
             potatoforge_cuda_abi_version=FakeCtypesFunction(version),
             potatoforge_cuda_last_error=FakeCtypesFunction(b"success"),
             potatoforge_unpack_int5=FakeCtypesFunction(0),
             potatoforge_unpack_int6=FakeCtypesFunction(0),
+            potatoforge_unpack_int7=FakeCtypesFunction(0),
         )
 
     def test_checks_abi_version_and_configures_unpack_symbol(self):
@@ -194,6 +239,7 @@ class TestNativeAbi(unittest.TestCase):
             library = self.native.NativeCudaLibrary("potatoforge_cuda.dll")
         library.unpack_int6(0, 0, 0, 0)
         library.unpack_int5(0, 0, 0, 0)
+        library.unpack_int7(0, 0, 0, 0)
         self.assertEqual(
             fake_library.potatoforge_unpack_int6.argtypes[-1],
             self.native.ctypes.c_void_p,
@@ -202,14 +248,38 @@ class TestNativeAbi(unittest.TestCase):
             fake_library.potatoforge_unpack_int5.argtypes[-1],
             self.native.ctypes.c_void_p,
         )
+        self.assertEqual(
+            fake_library.potatoforge_unpack_int7.argtypes[-1],
+            self.native.ctypes.c_void_p,
+        )
+
+    def test_rejects_missing_w7_symbol(self):
+        fake_library = self._fake_library()
+        del fake_library.potatoforge_unpack_int7
+        with patch.object(self.native.ctypes, "CDLL", return_value=fake_library):
+            with self.assertRaisesRegex(
+                self.native.NativeCudaError,
+                "missing potatoforge_unpack_int7",
+            ):
+                self.native.NativeCudaLibrary("potatoforge_cuda.dll")
 
     def test_rejects_abi_version_mismatch(self):
         with patch.object(
             self.native.ctypes,
             "CDLL",
-            return_value=self._fake_library(version=1),
+            return_value=self._fake_library(version=2),
         ):
             with self.assertRaisesRegex(self.native.NativeCudaError, "ABI mismatch"):
+                self.native.NativeCudaLibrary("potatoforge_cuda.dll")
+
+    def test_abi_two_library_reports_abi_mismatch_before_w7_symbol(self):
+        fake_library = self._fake_library(version=2)
+        del fake_library.potatoforge_unpack_int7
+        with patch.object(self.native.ctypes, "CDLL", return_value=fake_library):
+            with self.assertRaisesRegex(
+                self.native.NativeCudaError,
+                r"ABI mismatch: expected 3, got 2",
+            ):
                 self.native.NativeCudaLibrary("potatoforge_cuda.dll")
 
     def test_optional_loader_reports_missing_dll(self):

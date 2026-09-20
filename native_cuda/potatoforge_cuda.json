@@ -1,5 +1,5 @@
 {
-  "abi_version": 2,
+  "abi_version": 3,
   "architectures": [
     "7.5",
     "8.0",
@@ -12,7 +12,8 @@
   "cuda_toolkit": "Build cuda_12.8.r12.8/compiler.35404655_0",
   "exports": [
     "potatoforge_unpack_int5",
-    "potatoforge_unpack_int6"
+    "potatoforge_unpack_int6",
+    "potatoforge_unpack_int7"
   ],
   "library": "potatoforge_cuda.dll",
   "ptx_architecture": "compute_100",

@@ -14,7 +14,7 @@ from typing import Any
 import torch
 
 
-ABI_VERSION = 2
+ABI_VERSION = 3
 UINT32_MAX = (1 << 32) - 1
 INT64_MAX = (1 << 63) - 1
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ class _PackedFormat:
 
 _INT5_FORMAT = _PackedFormat("INT5", 8, 5, "potatoforge_unpack_int5")
 _INT6_FORMAT = _PackedFormat("INT6", 4, 3, "potatoforge_unpack_int6")
+_INT7_FORMAT = _PackedFormat("INT7", 8, 7, "potatoforge_unpack_int7")
 
 
 class NativeCudaError(RuntimeError):
@@ -48,6 +49,7 @@ class NativeCudaLibrary:
         "potatoforge_cuda_last_error",
         "potatoforge_unpack_int5",
         "potatoforge_unpack_int6",
+        "potatoforge_unpack_int7",
     )
 
     def __init__(self, path: Path | str) -> None:
@@ -67,6 +69,21 @@ class NativeCudaLibrary:
                 category = "native initialization failure"
             raise NativeCudaError(f"{category}: {self.path}: {error}") from error
 
+        if not hasattr(library, "potatoforge_cuda_abi_version"):
+            raise NativeCudaError(
+                "symbol/version mismatch: missing potatoforge_cuda_abi_version"
+            )
+
+        self._library = library
+        self._library.potatoforge_cuda_abi_version.argtypes = []
+        self._library.potatoforge_cuda_abi_version.restype = ctypes.c_uint32
+
+        actual_version = int(self._library.potatoforge_cuda_abi_version())
+        if actual_version != ABI_VERSION:
+            raise NativeCudaError(
+                f"ABI mismatch: expected {ABI_VERSION}, got {actual_version}"
+            )
+
         missing = [
             symbol
             for symbol in self._REQUIRED_SYMBOLS
@@ -77,14 +94,15 @@ class NativeCudaLibrary:
                 "symbol/version mismatch: missing " + ", ".join(missing)
             )
 
-        self._library = library
-        self._library.potatoforge_cuda_abi_version.argtypes = []
-        self._library.potatoforge_cuda_abi_version.restype = ctypes.c_uint32
         self._library.potatoforge_cuda_last_error.argtypes = []
         self._library.potatoforge_cuda_last_error.restype = ctypes.c_char_p
 
         pointer = ctypes.c_void_p
-        for symbol in ("potatoforge_unpack_int5", "potatoforge_unpack_int6"):
+        for symbol in (
+            "potatoforge_unpack_int5",
+            "potatoforge_unpack_int6",
+            "potatoforge_unpack_int7",
+        ):
             function = getattr(self._library, symbol)
             function.argtypes = [
                 pointer,
@@ -93,12 +111,6 @@ class NativeCudaLibrary:
                 pointer,
             ]
             function.restype = ctypes.c_int32
-
-        actual_version = int(self._library.potatoforge_cuda_abi_version())
-        if actual_version != ABI_VERSION:
-            raise NativeCudaError(
-                f"ABI mismatch: expected {ABI_VERSION}, got {actual_version}"
-            )
 
     @staticmethod
     def _pointer(value: int | None) -> ctypes.c_void_p:
@@ -155,6 +167,15 @@ class NativeCudaLibrary:
         stream_ptr: int,
     ) -> None:
         self._unpack(_INT6_FORMAT, packed_ptr, output_ptr, total_groups, stream_ptr)
+
+    def unpack_int7(
+        self,
+        packed_ptr: int,
+        output_ptr: int,
+        total_groups: int,
+        stream_ptr: int,
+    ) -> None:
+        self._unpack(_INT7_FORMAT, packed_ptr, output_ptr, total_groups, stream_ptr)
 
 
 def _stream_pointer(stream: Any) -> int:
@@ -303,13 +324,22 @@ def _unpack_packed(
                 total_groups,
                 stream_ptr,
             )
-        else:
+        elif format_spec is _INT6_FORMAT:
             library.unpack_int6(
                 packed.data_ptr(),
                 output.data_ptr(),
                 total_groups,
                 stream_ptr,
             )
+        elif format_spec is _INT7_FORMAT:
+            library.unpack_int7(
+                packed.data_ptr(),
+                output.data_ptr(),
+                total_groups,
+                stream_ptr,
+            )
+        else:
+            raise AssertionError(f"unsupported packed format: {format_spec.label}")
     return output
 
 
@@ -329,3 +359,12 @@ def unpack_int6(
     """Decode packed [N, 3K/4] uint8 storage into signed int8 [N, K]."""
 
     return _unpack_packed(packed, library, _INT6_FORMAT)
+
+
+def unpack_int7(
+    packed: torch.Tensor,
+    library: NativeCudaLibrary | None = None,
+) -> torch.Tensor:
+    """Decode packed [N, 7K/8] uint8 storage into signed int8 [N, K]."""
+
+    return _unpack_packed(packed, library, _INT7_FORMAT)

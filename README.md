@@ -1,9 +1,9 @@
 # ComfyUI-PotatoForge-INTx
 
-ComfyUI-PotatoForge-INTx loads PotatoForge's packed rowwise W5 and W6
-checkpoint formats (`int5_rowwise` and `int6_rowwise`) in ComfyUI. It is a
-loader extension, not a workflow node: install it, restart ComfyUI, then load
-the checkpoint as usual.
+ComfyUI-PotatoForge-INTx loads PotatoForge's packed rowwise W5, W6, and W7
+checkpoint formats (`int5_rowwise`, `int6_rowwise`, and `int7_rowwise`) in
+ComfyUI. It is a loader extension, not a workflow node: install it, restart
+ComfyUI, then load the checkpoint as usual.
 
 This extension only loads existing packed rowwise checkpoints; it does not
 quantize or convert models. Create compatible checkpoints with
@@ -36,10 +36,16 @@ The loader recognizes these packed rowwise markers:
 {"format":"int6_rowwise"}
 ```
 
+```json
+{"format":"int7_rowwise"}
+```
+
 INT5 stores eight signed 5-bit values in five bytes, so its logical input
 width must be divisible by 8 and its packed storage is `[N, 5K/8]` `uint8`.
 INT6 remains four signed 6-bit values in three bytes with `[N, 3K/4]`
-storage. Both formats use one positive finite FP32 scale per output row.
+storage. INT7 stores eight signed 7-bit values in seven bytes with `[N, 7K/8]`
+storage; its logical input width must be divisible by 8. All three formats use
+one positive finite FP32 scale per output row.
 
 ConvRot checkpoints use the existing fixed group size of 256:
 
@@ -51,6 +57,14 @@ ConvRot checkpoints use the existing fixed group size of 256:
 {"format":"int6_rowwise","convrot":true,"convrot_groupsize":256}
 ```
 
+```json
+{"format":"int7_rowwise","convrot":true,"convrot_groupsize":256}
+```
+
+Plain INT6 rowwise and INT6 ConvRot use the same `int6_rowwise` marker; there
+is no separate `int6_convrot` runtime format. INT7 decodes the signed range
+`[-64, 63]` and also requires an input width divisible by 256 for ConvRot.
+
 The extension validates storage shape, scales, and metadata while loading.
 
 ## Runtime paths and compatibility
@@ -59,8 +73,8 @@ The node does not make a checkpoint unusable just because a native CUDA binary
 is absent. It selects the best correct path for each Linear call:
 
 ```text
-packed W5/W6 checkpoint
-  -> packaged CUDA native W5/W6 decoder, when present and supported
+packed W5/W6/W7 checkpoint
+  -> packaged CUDA native W5/W6/W7 decoder, when present and supported
   -> Torch/reference decoder otherwise
   -> Comfy Kitchen INT8 linear, when that call is supported
   -> reconstructed-weight torch.nn.functional.linear otherwise
@@ -73,7 +87,7 @@ unavailable; it does not mean the checkpoint is unsupported.
 ## Native CUDA backend
 
 PotatoForge includes a precompiled Windows x64 CUDA backend for packed rowwise
-W5/W6 inference. It supports NVIDIA GPUs with SM75/Turing and newer. Users do
+W5/W6/W7 inference. It supports NVIDIA GPUs with SM75/Turing and newer. Users do
 not need to install CUDA Toolkit, `nvcc`, Visual Studio, or Torch headers. If
 the native DLL cannot load, `auto` falls back to the Torch/reference path.
 
@@ -123,15 +137,16 @@ is selected by its path and ABI version. Run the maintainer benchmark with:
 
 ```powershell
 python benchmark_native_cuda.py --format int6 --native-library native_cuda\build\potatoforge_cuda.dll
-# Use --format int5 to measure the W5 decoder.
+# Use --format int5 or --format int7 to measure another decoder.
 ```
 
-The native API is versioned at ABI 2 and exports both
-`potatoforge_unpack_int5` and `potatoforge_unpack_int6`. It returns status codes
-instead of throwing across the DLL boundary, launches on the caller's stream,
-and does not synchronize or allocate device memory. `record_stream()` is not
-added for the normal same-current-stream path; callers using side streams must
-preserve the usual PyTorch stream ordering and lifetime rules.
+The native API is versioned at ABI 3 and exports
+`potatoforge_unpack_int5`, `potatoforge_unpack_int6`, and
+`potatoforge_unpack_int7`. It returns status codes instead of throwing across
+the DLL boundary, launches on the caller's stream, and does not synchronize or
+allocate device memory. `record_stream()` is not added for the normal
+same-current-stream path; callers using side streams must preserve the usual
+PyTorch stream ordering and lifetime rules.
 
 The runtime-API implementation is deliberate: with a static CUDA runtime the
 library still needs the NVIDIA driver (`nvcuda.dll`) but not a user-installed
@@ -146,8 +161,8 @@ CUDA toolkit:  12.8
 Runtime:       static CUDA and MSVC runtimes
 GPU images:    SM75;SM80;SM86;SM89;SM90;SM100;SM120
 PTX fallback:  compute_100
-ABI:           2
-SHA-256:       D09BF23D7AC23A4DB26A515C282749F20218032850C6CB6C9BF1C799785013A0
+ABI:           3
+SHA-256:       BB1D1699381DA2C087A19A6A6503473693564EE50AC2A68F67883D807EBB5370
 ```
 
 ## Troubleshooting
@@ -155,7 +170,7 @@ SHA-256:       D09BF23D7AC23A4DB26A515C282749F20218032850C6CB6C9BF1C799785013A0
 | Message or symptom | Meaning and action |
 | --- | --- |
 | `PotatoForge native CUDA backend unavailable` | In `auto`, the node uses the Torch/reference decoder. In `native`, the error is returned so the missing or incompatible DLL can be fixed. |
-| `W5/W6 CUDA Kitchen path unavailable` | Kitchen could not run that shape or call. That shape falls back to reconstructed weights while other shapes can still use Kitchen. |
+| `W5/W6/W7 CUDA Kitchen path unavailable` | Kitchen could not run that shape or call. That shape falls back to reconstructed weights while other shapes can still use Kitchen. |
 | Slow generation | Confirm whether the native decoder and Kitchen path are active before comparing timings. The Torch/reconstructed-weight fallback trades speed for broad correctness. |
-| `Missing INT5/INT6 rowwise weight scale` | The checkpoint is incomplete or does not follow the storage contract above. |
+| `Missing INT5/INT6/INT7 rowwise weight scale` | The checkpoint is incomplete or does not follow the storage contract above. |
 | ConvRot validation error | Ensure the marker has `convrot: true`, `convrot_groupsize: 256`, and a compatible input width. |
