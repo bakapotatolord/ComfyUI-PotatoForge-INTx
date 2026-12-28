@@ -1,4 +1,12 @@
-# ComfyUI-PotatoForge-INTx
+# ComfyUI-PotatoForge-INTx (deprecated)
+
+> [!WARNING]
+> **This extension is deprecated.** ComfyUI now supports W5A8 and W6A8 natively, so new checkpoints don't need a custom node.
+>
+> - **INT5 or INT6:** use W5A8 or W6A8 instead. W6A8 is far better than the INT6 format here.
+> - **INT7:** use W6A8 or INT8 ConvRot instead.
+>
+> You can make these with [PotatoForge Quantization](https://github.com/bakapotatolord/potatoforge-quantization). You only need this extension for existing INT5, INT6 and INT7 rowwise checkpoints, and it may stop working with future ComfyUI updates.
 
 ComfyUI-PotatoForge-INTx loads PotatoForge's packed rowwise W5, W6, and W7
 checkpoint formats (`int5_rowwise`, `int6_rowwise`, and `int7_rowwise`) in
